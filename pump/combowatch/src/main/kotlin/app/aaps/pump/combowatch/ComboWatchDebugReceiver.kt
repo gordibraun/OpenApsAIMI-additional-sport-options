@@ -47,6 +47,9 @@ import javax.inject.Inject
  * the phone missed - say, boluses the pump reported while AAPS was turning its history away.
  * Records are keyed on the pump's own ids, so one filed twice is filed once.
  *
+ * And `--es cmd GLUCOSE_FILL [--ez on true|false]` says where the asking of the watch for sensor readings this phone
+ * lacks stands (see GlucoseFill) and, with `on`, switches it.
+ *
  * And `--es cmd PUMP_ALERT --es what BATTERY_LOW|BATTERY_EMPTY|RESERVOIR|E2|W4|CLEAR` shows what the owner is told about
  * the pump's battery, cartridge or an alert screen, marked «ПРОВЕРКА»; an error (E..) sounds the alarm until CLEAR.
  *
@@ -84,6 +87,13 @@ class ComboWatchDebugReceiver : DaggerBroadcastReceiver() {
         if (cmd == "LINK_RESET") {
             plugin.forceLinkReset(intent.getStringExtra("reason") ?: "проверка с adb")
             val answer = JSONObject().put("tag", tag).put("cmd", cmd).put("asked", true)
+            runCatching { out.writeText(answer.toString()) }
+            aapsLogger.info(LTag.PUMP, "combowatch debug: $answer")
+            return
+        }
+        if (cmd == "GLUCOSE_FILL") {
+            // The asking of the watch for sensor readings this phone lacks: where it stands, and with --ez on true|false its switch.
+            val answer = JSONObject().put("tag", tag).put("cmd", cmd).put("state", plugin.glucoseFillSwitch(if (intent.hasExtra("on")) intent.getBooleanExtra("on", true) else null))
             runCatching { out.writeText(answer.toString()) }
             aapsLogger.info(LTag.PUMP, "combowatch debug: $answer")
             return

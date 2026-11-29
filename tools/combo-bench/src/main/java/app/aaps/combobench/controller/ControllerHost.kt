@@ -24,6 +24,7 @@ import app.aaps.pump.combowatch.protocol.ComboResult
 import app.aaps.pump.combowatch.protocol.ComboWatchProtocol
 import app.aaps.pump.combowatch.protocol.CommandKind
 import app.aaps.pump.combowatch.protocol.ControlLease
+import app.aaps.pump.combowatch.protocol.GlucoseFill
 import app.aaps.pump.combowatch.protocol.Outcome
 import app.aaps.pump.combowatch.protocol.PumpAlerts
 import app.aaps.pump.combowatch.protocol.PumpEvent
@@ -85,6 +86,10 @@ internal class ControllerHost private constructor(context: Context) {
     private val pumpWarned: MutableSet<PumpAlerts.Supply> = java.util.Collections.synchronizedSet(HashSet())
     @Volatile private var pumpToldCache: PumpAlerts.Told? = null
     private val pumpAlertLock = Any()
+
+    /** Sensor readings the phone asked for with its last lease; they go with the next heartbeat. See [GlucoseFill]. */
+    @Volatile private var glucoseFillDue: GlucoseFill.Answer? = null
+    @Volatile private var glucoseFillNoted: String? = null
 
     /** What the watch keeps for the time it may be on its own. */
     val autonomy = AutonomyStore(files)
@@ -522,10 +527,30 @@ internal class ControllerHost private constructor(context: Context) {
                 keepTrials(snapshot)
             }
         }
+        // The stretches of time the phone has no sensor readings for; the heartbeat below takes the answer along.
+        JSONObject(payload).optJSONArray(GlucoseFill.KEY_IN_LEASE)?.let { asked -> runCatching { answerGlucoseFill(GlucoseFill.spansFromJson(asked)) } }
         observeLeadership()
         // The phone is here: whatever the watch noted and did meanwhile goes to it now.
         sendEvents()
         sendHeartbeat()
+    }
+
+    /**
+     * What this watch's own record of the sensor has inside the stretches the phone asks about - readings taken
+     * while the phone was out of reach, which the sensor app's relay never sends a second time. See [GlucoseFill].
+     * The record is the one the watch regulates from when alone; it is only read here.
+     */
+    private fun answerGlucoseFill(spans: List<GlucoseFill.Span>) {
+        if (spans.isEmpty()) return
+        val answer = GlucoseFill.answer(spans, autonomy.readings().map { GlucoseFill.Reading(it.atEpochMs, it.mgdl.roundToInt()) })
+        glucoseFillDue = answer
+        if (answer.readings.isEmpty()) return
+        // The phone asks again until it has written them down; one line in the journal for one hole.
+        val note = "Телефону досланы показания сенсора, которых у него не было: ${answer.readings.size} за ${clock(answer.readings.first().atEpochMs)}–${clock(answer.readings.last().atEpochMs)}"
+        if (note != glucoseFillNoted) {
+            glucoseFillNoted = note
+            journalLine(System.currentTimeMillis(), "GLUCOSE_FILL", note)
+        }
     }
 
     /** Note who leads now; a line is written to the log when that changed since the last look. */
@@ -1541,9 +1566,11 @@ internal class ControllerHost private constructor(context: Context) {
             // Only ever a reading of the pump held now, never one left over from another.
             snapshot = lastSnapshot?.takeIf { it.pumpSerial == held },
             heldPump = held,
-            capabilities = listOf(ComboWatchProtocol.CAN_SET_BASAL_PROFILE)
+            capabilities = listOf(ComboWatchProtocol.CAN_SET_BASAL_PROFILE, GlucoseFill.CAPABILITY),
+            glucoseFill = glucoseFillDue.also { glucoseFillDue = null }
         )
-        files.write(HEARTBEAT_FILE, heartbeat.toJson())
+        // The file is what the watch's own screens read: the readings sent along are not theirs to keep.
+        files.write(HEARTBEAT_FILE, heartbeat.copy(glucoseFill = null).toJson())
         toPhone(ComboWatchProtocol.PATH_HEARTBEAT, heartbeat.toJson())
         // A reminder of a low battery or cartridge falls due between readings of the pump as well.
         runCatching { lookAtPumpSupplies() }

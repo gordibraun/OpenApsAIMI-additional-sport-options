@@ -10,6 +10,7 @@ import app.aaps.pump.combowatch.protocol.ComboResult
 import app.aaps.pump.combowatch.protocol.ComboWatchProtocol
 import app.aaps.pump.combowatch.protocol.CommandKind
 import app.aaps.pump.combowatch.protocol.ControlLease
+import app.aaps.pump.combowatch.protocol.GlucoseFill
 import app.aaps.pump.combowatch.protocol.Outcome
 import app.aaps.pump.combowatch.protocol.PumpEvent
 import app.aaps.pump.combowatch.protocol.PumpSnapshot
@@ -50,6 +51,16 @@ class ComboWatchLink @Inject constructor(
     @Volatile
     var lastHeartbeat: WatchHeartbeat? = null
         private set
+
+    /** The watch's last answer about sensor readings this phone lacks, until the driver has dealt with it. See [GlucoseFill]. */
+    @Volatile
+    var glucoseFill: GlucoseFill.Answer? = null
+        private set
+
+    /** The driver has dealt with [answer]: it is not handed out again. A newer one that came meanwhile stays. */
+    fun glucoseFillDone(answer: GlucoseFill.Answer) {
+        if (glucoseFill === answer) glucoseFill = null
+    }
 
     /**
      * The newest reading the watch sent of the pump it holds now, whether in an answer or in a
@@ -140,7 +151,10 @@ class ComboWatchLink @Inject constructor(
      * driving the pump directly does not depend on a message getting through - it only depends
      * on one no longer being sent.
      */
-    suspend fun renewLease(pumpSerial: String, validForMs: Long, snapshot: RegulationSnapshot? = null, maxBolusTenthsIU: Int? = null): Boolean {
+    suspend fun renewLease(
+        pumpSerial: String, validForMs: Long, snapshot: RegulationSnapshot? = null, maxBolusTenthsIU: Int? = null,
+        glucoseWanted: List<GlucoseFill.Span> = emptyList()
+    ): Boolean {
         val now = System.currentTimeMillis()
         val next = ControlLease(
             generation = lease?.generation ?: now,
@@ -155,6 +169,8 @@ class ComboWatchLink @Inject constructor(
         // The lease itself must go out whatever becomes of that: commands depend on it.
         val message = next.toJson().apply {
             snapshot?.let { runCatching { it.toJson() }.getOrNull() }?.let { put(RegulationSnapshot.KEY_IN_LEASE, it) }
+            // The stretches this phone has no sensor readings for; the watch answers in its heartbeat. See [GlucoseFill].
+            if (glucoseWanted.isNotEmpty()) runCatching { put(GlucoseFill.KEY_IN_LEASE, GlucoseFill.spansToJson(glucoseWanted)) }
         }
         return send(ComboWatchProtocol.PATH_LEASE, message).also { sent ->
             if (sent) {
@@ -324,6 +340,7 @@ class ComboWatchLink @Inject constructor(
         watchPump = heartbeat.heldPump
         watchPumpKnown = true
         heartbeat.snapshot?.let { lastSnapshot = it }
+        heartbeat.glucoseFill?.let { glucoseFill = it }
         // A reading of a pump the watch no longer holds says nothing about the one it holds now.
         if (lastSnapshot?.pumpSerial != heartbeat.heldPump) lastSnapshot = null
     }

@@ -42,6 +42,7 @@ import app.aaps.pump.combowatch.protocol.BolusKind
 import app.aaps.pump.combowatch.protocol.ComboResult
 import app.aaps.pump.combowatch.protocol.ComboWatchProtocol
 import app.aaps.pump.combowatch.protocol.CommandKind
+import app.aaps.pump.combowatch.protocol.GlucoseFill
 import app.aaps.pump.combowatch.protocol.Outcome
 import app.aaps.pump.combowatch.protocol.ActivitySamples
 import app.aaps.pump.combowatch.protocol.PumpAlerts
@@ -218,7 +219,13 @@ class ComboWatchPlugin @Inject constructor(
         // phone that stops running lets the lease lapse and the watch stand down by itself.
         leaseJob = scope.launch {
             while (isActive) {
-                runCatching { link.renewLease(pumpSerial, LEASE_VALID_MS, snapshots.current(pumpSerial), watchBolusLimitTenths()) }
+                // What the watch answered last time is written down first, so that it is not asked for again.
+                runCatching { writeDownGlucoseFill() }
+                    .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: glucose fill not written down: ${it.javaClass.simpleName}: ${it.message}") }
+                val glucoseWanted = runCatching { glucoseHoles() }
+                    .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: glucose holes not looked for: ${it.javaClass.simpleName}: ${it.message}") }
+                    .getOrDefault(emptyList())
+                runCatching { link.renewLease(pumpSerial, LEASE_VALID_MS, snapshots.current(pumpSerial), watchBolusLimitTenths(), glucoseWanted) }
                     .onFailure { aapsLogger.debug(LTag.PUMP, "combowatch: lease renewal failed: ${it.message}") }
                 runCatching { guardGlucoseRelay() }
                     .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: glucose relay guard failed: ${it.javaClass.simpleName}: ${it.message}") }
@@ -315,6 +322,28 @@ class ComboWatchPlugin @Inject constructor(
             },
             Notification.NORMAL, 30
         )
+    }
+
+    // ---- sensor readings this phone never got, asked back from the watch --------------------------
+
+    /** Finds the holes in this phone's record of the sensor and writes down what the watch has for them. */
+    private val glucoseFillKeeper by lazy { GlucoseFillKeeper(persistenceLayer, aapsLogger, link::note) { glucoseFillOn() } }
+
+    private fun glucoseHoles(): List<GlucoseFill.Span> =
+        glucoseFillKeeper.holes(System.currentTimeMillis(), link.lastHeartbeat?.capabilities?.contains(GlucoseFill.CAPABILITY) == true, link.glucoseFill)
+
+    private fun writeDownGlucoseFill() {
+        val answer = link.glucoseFill ?: return
+        if (glucoseFillKeeper.writeDown(answer, System.currentTimeMillis())) link.glucoseFillDone(answer)
+    }
+
+    private fun glucoseFillOn(): Boolean = pumpAlertPrefs.getBoolean(GLUCOSE_FILL_ON, true)
+
+    /** From adb (debug builds): the switch for [GlucoseFill] on this phone, and where it stands. */
+    fun glucoseFillSwitch(on: Boolean?): String {
+        on?.let { pumpAlertPrefs.edit().putBoolean(GLUCOSE_FILL_ON, it).apply() }
+        return "on=${glucoseFillOn()} watchAnswers=${link.lastHeartbeat?.capabilities?.contains(GlucoseFill.CAPABILITY) == true} " +
+            "answered=${glucoseFillKeeper.answered} waiting=${link.glucoseFill?.readings?.size ?: "none"}"
     }
 
     // ---- what the pump says about itself: battery, cartridge, error screens ----------------------
@@ -1243,6 +1272,8 @@ class ComboWatchPlugin @Inject constructor(
         private const val COMMAND_VALID_MS = 4 * 60_000L
         private const val BOLUS_VALID_MS = 2 * 60_000L
         private const val COMMAND_TIMEOUT_MS = 12 * 60_000L
+
+        private const val GLUCOSE_FILL_ON = "glucose_fill_on"
 
         private const val PUMP_ALERT_PREFS = "combowatch_pump_alerts"
         private const val PUMP_ALERT_TOLD = "told"

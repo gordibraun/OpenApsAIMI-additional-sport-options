@@ -500,7 +500,9 @@ data class WatchHeartbeat(
      */
     val phoneHeardAtEpochMs: Long? = null,
     /** What this build can do beyond the first commands, see [ComboWatchProtocol.CAN_SET_BASAL_PROFILE]; null from builds before this field. */
-    val capabilities: List<String>? = null
+    val capabilities: List<String>? = null,
+    /** Sensor readings the phone asked for with its last lease, see [GlucoseFill]; null when it asked for none. */
+    val glucoseFill: GlucoseFill.Answer? = null
 ) {
 
     fun toJson(): JSONObject = JSONObject()
@@ -517,6 +519,7 @@ data class WatchHeartbeat(
             heldPump?.let { put("heldPump", it) }
             phoneHeardAtEpochMs?.let { put("phoneHeardAt", it) }
             capabilities?.let { list -> put("capabilities", JSONArray().apply { list.forEach { put(it) } }) }
+            glucoseFill?.let { put(KEY_GLUCOSE_FILL, it.toJson()) }
         }
 
     companion object {
@@ -532,8 +535,12 @@ data class WatchHeartbeat(
             snapshot = if (json.has("snapshot")) PumpSnapshot.fromJson(json.getJSONObject("snapshot")) else null,
             heldPump = if (json.has("heldPump")) json.getString("heldPump") else null,
             phoneHeardAtEpochMs = if (json.has("phoneHeardAt")) json.getLong("phoneHeardAt") else null,
-            capabilities = json.optJSONArray("capabilities")?.let { array -> List(array.length()) { array.getString(it) } }
+            capabilities = json.optJSONArray("capabilities")?.let { array -> List(array.length()) { array.getString(it) } },
+            // Whatever is wrong with this part, the heartbeat itself must still be read: it is what says the pump answers.
+            glucoseFill = json.optJSONObject(KEY_GLUCOSE_FILL)?.let { runCatching { GlucoseFill.Answer.fromJson(it) }.getOrNull() }
         )
+
+        private const val KEY_GLUCOSE_FILL = "glucoseFill"
     }
 }
 
