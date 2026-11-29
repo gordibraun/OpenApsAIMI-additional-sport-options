@@ -25,7 +25,14 @@ data class TbrSegment(
  * phone can have heard of it. A dose given by hand on the pump is minutes old by then, and a dose the
  * phone asked for is half a minute old; a figure of the phone's made in between does not hold it yet.
  */
-data class BolusRecord(val atEpochMs: Long, val units: Double, val learnedAtEpochMs: Long = atEpochMs)
+data class BolusRecord(
+    val atEpochMs: Long, val units: Double, val learnedAtEpochMs: Long = atEpochMs,
+    /**
+     * True for a micro-dose the loop gave - the phone's or the watch's own. False for a dose the owner gave himself,
+     * on the watch, the phone or the pump's buttons; a record from before this was kept reads as that too.
+     */
+    val smb: Boolean = false
+)
 
 /** Carbohydrates the owner entered on the watch. */
 data class CarbsRecord(val atEpochMs: Long, val grams: Int)
@@ -43,6 +50,12 @@ class DeliveryLog(
 ) {
 
     val tbrs: List<TbrSegment> = tbrs.sortedBy { it.startEpochMs }
+
+    /** The same record with one walk or sport session left out of it; see WalkWhenHigh. */
+    fun without(activity: ActivityRecord): DeliveryLog = DeliveryLog(tbrs, boluses, carbs, activities.filter { it != activity })
+
+    /** When the owner last gave a dose himself, up to a moment; null when the record holds none. */
+    fun ownersLastBolusAt(epochMs: Long): Long? = boluses.filter { !it.smb && it.atEpochMs <= epochMs }.maxOfOrNull { it.atEpochMs }
 
     /** The temporary basal in force at a moment; of two that overlap in the records, the later one. */
     fun tbrAt(epochMs: Long): TbrSegment? = tbrs.lastOrNull { it.runsAt(epochMs) }

@@ -64,8 +64,26 @@ class InsulinEffectivenessTest {
         assertThat(
             InsulinEffectiveness.evaluate(f.now, f.glucose(183.0, 3.0).readings, forecasts, DeliveryLog(boluses = boluses, carbs = listOf(CarbsRecord(f.minutesAgo(57.0), 40)))).level
         ).isEqualTo(Level.NONE)
-        // With nothing eaten the same numbers are still a suspicion.
-        assertThat(InsulinEffectiveness.evaluate(f.now, f.glucose(183.0, 3.0).readings, forecasts, log, carbsOnBoardG = 3.0).level).isEqualTo(Level.SUSPECT)
+        // With nothing eaten, and the doses an hour and more old, the same numbers are still a suspicion.
+        val earlier = DeliveryLog(boluses = listOf(BolusRecord(f.minutesAgo(115.0), 4.8), BolusRecord(f.minutesAgo(105.0), 0.8), BolusRecord(f.minutesAgo(90.0), 1.5)))
+        assertThat(InsulinEffectiveness.evaluate(f.now, f.glucose(183.0, 3.0).readings, forecasts, earlier, carbsOnBoardG = 3.0).level).isEqualTo(Level.SUSPECT)
+    }
+
+    @Test fun `within an hour of a dose the owner gave himself nothing is said - it has not acted yet`() {
+        // 28.11.2026 13:14: 246, the forecasts of an hour and more ago promised about 101; his 2.5 U were 25 minutes old
+        // and his 1.5 U 19 minutes old, for a meal that was not entered. An hour later glucose was at 129 by itself.
+        val forecasts = listOf(forecast(90.0, 101), forecast(70.0, 105))
+        val justDosed = listOf(BolusRecord(f.minutesAgo(25.0), 2.5), BolusRecord(f.minutesAgo(19.0), 1.5))
+        assertThat(verdict(246.0, -3.0, forecasts, justDosed).level).isEqualTo(Level.NONE)
+        // One minute short of the hour: still nothing. From the hour on the same numbers speak again.
+        assertThat(verdict(246.0, -3.0, forecasts, listOf(BolusRecord(f.minutesAgo(59.0), 4.0))).level).isEqualTo(Level.NONE)
+        assertThat(verdict(246.0, -3.0, forecasts, listOf(BolusRecord(f.minutesAgo(60.0), 4.0))).level).isEqualTo(Level.STRONG)
+    }
+
+    @Test fun `the loop's own micro-doses do not put the question off`() {
+        val forecasts = listOf(forecast(90.0, 130), forecast(70.0, 140))
+        val boluses = listOf(BolusRecord(f.minutesAgo(80.0), 2.0), BolusRecord(f.minutesAgo(10.0), 0.3, smb = true), BolusRecord(f.minutesAgo(5.0), 0.2, smb = true))
+        assertThat(verdict(240.0, 2.0, forecasts, boluses).level).isEqualTo(Level.STRONG)
     }
 
     @Test fun `forecasts made before the last carbohydrates were entered are not held to the sugar now`() {

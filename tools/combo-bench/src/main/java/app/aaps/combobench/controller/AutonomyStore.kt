@@ -87,7 +87,7 @@ internal class AutonomyStore(private val files: JsonFiles, private val nowEpochM
                 }
             }
             val boluses = saved.getJSONArray("boluses").let { array ->
-                List(array.length()) { array.getJSONObject(it).let { item -> BolusRecord(item.getLong("at"), item.getDouble("units"), item.optLong("learned", item.getLong("at"))) } }
+                List(array.length()) { array.getJSONObject(it).let { item -> BolusRecord(item.getLong("at"), item.getDouble("units"), item.optLong("learned", item.getLong("at")), smb = item.optBoolean("smb")) } }
             }
             DeliveryLog(tbrs, boluses, carbs(), activities())
         }
@@ -234,7 +234,7 @@ internal class AutonomyStore(private val files: JsonFiles, private val nowEpochM
                     }
                 })
                 .put("boluses", JSONArray().apply {
-                    boluses.filter { it.atEpochMs >= since }.forEach { put(JSONObject().put("at", it.atEpochMs).put("units", it.units).put("learned", it.learnedAtEpochMs)) }
+                    boluses.filter { it.atEpochMs >= since }.forEach { put(JSONObject().put("at", it.atEpochMs).put("units", it.units).put("learned", it.learnedAtEpochMs).put("smb", it.smb)) }
                 })
         )
     }
@@ -264,7 +264,13 @@ internal class AutonomyStore(private val files: JsonFiles, private val nowEpochM
             PumpEvent.Type.BOLUS_INFUSED -> {
                 val units = (event.bolusTenthsIU ?: return) / 10.0
                 if (log.boluses.any { it.atEpochMs == event.timestampEpochMs && it.units == units }) return
-                saveDelivery(log.tbrs, log.boluses + BolusRecord(event.timestampEpochMs, units, learnedAtEpochMs = System.currentTimeMillis()))
+                saveDelivery(
+                    log.tbrs,
+                    log.boluses + BolusRecord(
+                        event.timestampEpochMs, units, learnedAtEpochMs = System.currentTimeMillis(),
+                        smb = event.bolusKind == app.aaps.pump.combowatch.protocol.BolusKind.SMB
+                    )
+                )
             }
 
             else                         -> Unit

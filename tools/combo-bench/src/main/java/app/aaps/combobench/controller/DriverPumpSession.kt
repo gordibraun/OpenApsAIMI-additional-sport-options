@@ -19,6 +19,7 @@ import app.aaps.combobench.ProbeBondGuard
 import app.aaps.combobench.ProbePreparation
 import app.aaps.combobench.TherapySessionPolicy
 import app.aaps.pump.combowatch.executor.PumpSession
+import app.aaps.pump.combowatch.executor.UncountedBolus
 import app.aaps.pump.combowatch.protocol.BolusKind
 import app.aaps.pump.combowatch.protocol.BolusReceipt
 import app.aaps.pump.combowatch.protocol.ComboCommand
@@ -188,6 +189,12 @@ internal class DriverPumpSession(
                 return@withPump PumpSession.SessionResult.Failed(
                     "pump is ${pump.stateFlow.value::class.simpleName}, not ready for a bolus", snapshot(pump, connected)
                 )
+            // What the pump's history added when this connection was made is a bolus nobody had counted - given
+            // with the pump's own buttons, as a rule. The loop's microbolus is not given on top of it.
+            UncountedBolus.withhold(command.bolusKind, bolusesSeen())?.let { why ->
+                record.phase("BOLUS_WITHHELD", JSONObject().put("uncounted", bolusesSeen().size))
+                return@withPump PumpSession.SessionResult.Failed(why, snapshot(pump, connected))
+            }
             var delivered: Pump.LastBolus? = null
             record.phase("BOLUS_STARTED", JSONObject().put("tenthsIU", amount))
             try {

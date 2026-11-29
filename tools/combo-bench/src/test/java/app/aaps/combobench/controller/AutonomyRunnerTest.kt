@@ -6,6 +6,9 @@ import app.aaps.pump.combowatch.executor.ComboExecutor
 import app.aaps.pump.combowatch.executor.CommandGate
 import app.aaps.pump.combowatch.executor.PumpSession
 import app.aaps.pump.combowatch.executor.SimpleCommandJournal
+import app.aaps.pump.combowatch.executor.UncountedBolus
+import app.aaps.pump.combowatch.protocol.BolusKind
+import app.aaps.pump.combowatch.protocol.BolusReceipt
 import app.aaps.pump.combowatch.protocol.ComboCommand
 import app.aaps.pump.combowatch.protocol.CommandKind
 import app.aaps.pump.combowatch.protocol.ControlLease
@@ -95,6 +98,68 @@ class AutonomyRunnerTest {
 
     private fun glucose(last: Double, per5: Double) {
         for (step in 8 downTo 0) store.addReading(GlucoseReading(now - minutes(step * 5), last - per5 * step))
+    }
+
+    // ---- the watch's own micro-dose and a bolus on the pump it had not counted (29.11.2026) ----------------------
+
+    @Test fun aMicroDoseOfTheWatchsOwnIsRecordedAsTheLoopsAndNotAsTheOwners() {
+        phoneLeft()
+        store.setMode(AutonomyPolicy.Mode.ACTIVE)
+        glucose(170.0, 6.0)
+        pumpAnswers = { command ->
+            if (command.kind == CommandKind.DELIVER_BOLUS) {
+                val tenths = command.bolusTenthsIU!!
+                // The driver tells of the bolus as it reads the pump's record of it.
+                store.onPumpEvent(PumpEvent(0, PumpEvent.Type.BOLUS_INFUSED, now, bolusId = 7, bolusTenthsIU = tenths, bolusKind = command.bolusKind), runner.ownCommandInFlight)
+                PumpSession.SessionResult.Done(null, bolus = BolusReceipt(7, now, tenths))
+            } else PumpSession.SessionResult.Done(null)
+        }
+
+        val entry = runner.onReading()!!
+        assertEquals("CORRECTION", entry.getString("rule"))
+        assertTrue(entry.getBoolean("smbDone"))
+        val bolus = sent.single { it.kind == CommandKind.DELIVER_BOLUS }
+        assertEquals(BolusKind.SMB, bolus.bolusKind)
+        assertTrue(store.delivery().boluses.single().smb)
+        assertNull(store.delivery().ownersLastBolusAt(now))
+        assertEquals(1, store.smbs().size)
+    }
+
+    @Test fun aMicroDoseHeldBackForABolusOnThePumpIsSaidAndTheReadingIsLookedAtAgainWithThatBolusCounted() {
+        // 21.11.2026 15:48: the watch's 0.3 U went in two and a half minutes after the owner's 2.0 U on the pump's buttons,
+        // and half a minute later the watch, by then knowing of the 2.0 U, stopped basal on a forecast of 45.
+        phoneLeft()
+        store.setMode(AutonomyPolicy.Mode.ACTIVE)
+        glucose(170.0, 6.0)
+        val onThePump = BolusReceipt(972700, now - 150_000L, 20)
+        pumpAnswers = { command ->
+            if (command.kind == CommandKind.DELIVER_BOLUS) {
+                // The connection's reading of the pump's history shows the owner's bolus: the driver tells of it, and the
+                // micro-dose is not given.
+                store.onPumpEvent(
+                    PumpEvent(0, PumpEvent.Type.BOLUS_INFUSED, onThePump.timestampEpochMs, bolusId = onThePump.bolusId, bolusTenthsIU = onThePump.tenthsIU, bolusKind = BolusKind.NORMAL),
+                    runner.ownCommandInFlight
+                )
+                PumpSession.SessionResult.Failed(UncountedBolus.withhold(command.bolusKind, listOf(onThePump))!!)
+            } else PumpSession.SessionResult.Done(null)
+        }
+
+        val entry = runner.onReading()!!
+
+        // Asked for once and not given; nothing is added afterwards either.
+        assertEquals(1, sent.count { it.kind == CommandKind.DELIVER_BOLUS })
+        assertTrue(sent.none { it.kind == CommandKind.SET_TBR && (it.percentage ?: 100) > 100 })
+        assertTrue(store.smbs().isEmpty())
+        assertTrue(notes.toString(), notes.any { it.startsWith("Часы без телефона: микродоза не подана: на помпе в ") && it.contains("2,0 ЕД") })
+        // The first decision is written down as it was, marked; the second one is made with the 2.0 U on board.
+        val journal = store.journal()
+        assertEquals(2, journal.size)
+        assertEquals("CORRECTION", journal[0].getString("rule"))
+        assertEquals("WITHHELD", journal[0].getString("action"))
+        assertFalse(journal[0].getBoolean("smbDone"))
+        assertTrue(entry.getString("rule") != "CORRECTION")
+        assertEquals(0.0, entry.getDouble("smb"), 0.0)
+        assertFalse(store.delivery().boluses.single().smb)
     }
 
     @Test fun whileThePhoneIsInChargeNothingIsComputedAtAll() {

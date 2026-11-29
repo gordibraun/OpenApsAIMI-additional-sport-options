@@ -38,6 +38,7 @@ import app.aaps.plugins.aps.openAPSAIMI.basal.BasalDecisionEngine
 import app.aaps.plugins.aps.openAPSAIMI.basal.BasalHistoryUtils
 import app.aaps.plugins.aps.openAPSAIMI.carbs.CarbsAdvisor
 import app.aaps.plugins.aps.openAPSAIMI.activity.ActivityContext
+import app.aaps.plugins.aps.openAPSAIMI.activity.unlessWalkSetAside
 import app.aaps.plugins.aps.openAPSAIMI.activity.ActivityState
 import app.aaps.plugins.aps.openAPSAIMI.model.BasalPlan
 import app.aaps.plugins.aps.openAPSAIMI.extensions.asRounded
@@ -4313,7 +4314,7 @@ class DetermineBasalaimiSMB2 @Inject constructor(
             consoleLog.add("Activity v2: не удалось прочитать события нагрузки: ${e.message}")
             emptyList()
         }
-        val activityContext = activityManager.process(
+        val activityAsEntered = activityManager.process(
             steps5min = recentSteps5Minutes,
             steps10min = recentSteps10Minutes,
             avgHr = averageBeatsPerMinute,
@@ -4323,6 +4324,21 @@ class DetermineBasalaimiSMB2 @Inject constructor(
             profileBasalUph = profile_current_basal,
             profileIsfMgdl = sens
         )
+        // A walk the owner entered is set aside while glucose is already high and still rising (owner's word,
+        // 29.11.2026; see WalkWhenHigh): 23.11 and 28.11 it held basal and micro-doses back at 186 and 184 on the
+        // way to 264 and 249. Everything below - sensitivity, basal, new insulin, the forecast - then works as if
+        // no walk had been entered. A sport session is never set aside.
+        val activityContext = activityAsEntered.unlessWalkSetAside(bg, delta.toDouble())
+        val walkSetAside = activityContext !== activityAsEntered
+        if (walkSetAside) {
+            consoleLog.add(
+                "Прогулка не в счёт: сахар ${bg.roundToInt()} и растёт (${"%+.0f".format(delta)} за 5 мин) — считаю как без неё " +
+                    "(была бы: ${activityAsEntered.description})"
+            )
+            decisionJournal.change("Прогулка не учитывается", "Сахар от ${app.aaps.core.objects.activity.WalkWhenHigh.HIGH_MGDL.toInt()} и растёт: инсулин из-за прогулки не урезается.",
+                DecisionValue("Сахар", bg.toString(), unit = "мг/дл"),
+                DecisionValue("Изменение за 5 мин", delta.toString(), unit = "мг/дл"))
+        }
 
         // 2. Log Decision
         if (activityContext.state != ActivityState.REST || activityContext.isRecovery || activityContext.manualMode != null) {

@@ -55,6 +55,100 @@ class CorrectionTest {
         assertThat(d.smbTenthsIU).isEqualTo(0)
     }
 
+    // ---- after a dose the owner gave himself (29.11.2026) ----------------------------------------------------------
+
+    @Test fun `for half an hour after the owner's own dose the watch adds nothing - no microbolus and no basal above profile`() {
+        // 21.11.2026 15:34: eleven minutes after his 1.5 U for 10 g the watch gave 0.3 U and raised basal to 150 %.
+        val f = meal()
+        val d = WatchRegulator().decide(f.inputs(boluses = listOf(BolusRecord(f.minutesAgo(11.0), 1.5))))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.AFTER_OWNERS_BOLUS)
+        assertThat(d.smbTenthsIU).isEqualTo(0)
+        assertThat(d.wantedPercent).isEqualTo(100)
+        assertThat(d.insulinReqU).isNull()
+        assertThat(d.action).isEqualTo(WatchRegulator.Action.Leave)
+        assertThat(d.explanation).contains("ваша доза была 11 мин назад: часы ничего не добавляют 30 мин после неё")
+    }
+
+    @Test fun `half an hour after his dose the watch corrects again`() {
+        val f = meal()
+        val before = WatchRegulator().decide(f.inputs(boluses = listOf(BolusRecord(f.minutesAgo(29.0), 1.5))))
+        assertThat(before.rule).isEqualTo(WatchRegulator.Rule.AFTER_OWNERS_BOLUS)
+        val after = WatchRegulator().decide(f.inputs(boluses = listOf(BolusRecord(f.minutesAgo(30.0), 1.5))))
+        assertThat(after.rule).isEqualTo(WatchRegulator.Rule.CORRECTION)
+        assertThat(after.smbTenthsIU).isGreaterThan(0)
+    }
+
+    @Test fun `the loop's own micro-dose is not the owner's dose - after the usual five minutes the next one may follow`() {
+        val f = meal()
+        val d = WatchRegulator().decide(f.inputs(boluses = listOf(BolusRecord(f.minutesAgo(6.0), 0.3, smb = true))))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.CORRECTION)
+        assertThat(d.smbTenthsIU).isGreaterThan(0)
+    }
+
+    @Test fun `a basal the watch had raised is brought back down once the owner doses himself`() {
+        val f = meal()
+        f.tbrs = listOf(TbrSegment(f.minutesAgo(10.0), percent = 150, durationMinutes = 30, byWatch = true))
+        val d = WatchRegulator().decide(f.inputs(boluses = listOf(BolusRecord(f.minutesAgo(3.0), 2.0))))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.AFTER_OWNERS_BOLUS)
+        assertThat(d.action).isEqualTo(WatchRegulator.Action.SetTbr(WatchRegulator.NEAR_PROFILE_PERCENT, WatchRegulator.RESUME_MINUTES))
+    }
+
+    @Test fun `after his dose the watch still stops basal when glucose falls`() {
+        val f = Fixture().apply { glucose(92.0, -4.0) }
+        val d = WatchRegulator().decide(f.inputs(carbs = emptyList(), boluses = listOf(BolusRecord(f.minutesAgo(10.0), 2.0))))
+        assertThat(d.wantedPercent).isLessThan(100)
+        assertThat(d.rule).isNotEqualTo(WatchRegulator.Rule.AFTER_OWNERS_BOLUS)
+    }
+
+    // ---- a walk set aside while glucose is high and rising (29.11.2026) ------------------------------------------
+
+    /** Lunch an hour ago and a walk entered half an hour ago, now in its tail - the middle of 23.11 and of 28.11. */
+    private fun afterLunchWalk(bg: Double, per5: Double) = Fixture().apply {
+        glucose(bg, per5)
+        snapshot = snapshot(cob = 15.0)
+    }
+
+    private fun Fixture.walkInItsTail() = listOf(ActivityRecord(minutesAgo(45.0), 30, "WALK"))
+
+    @Test fun `a walk's tail holds basal at 80 per cent at 170 and rising, as before`() {
+        val f = afterLunchWalk(170.0, 8.0)
+        val d = WatchRegulator().decide(f.inputs(activities = f.walkInItsTail()))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.ACTIVITY)
+        assertThat(d.wantedPercent).isAtMost(90)
+        assertThat(d.smbTenthsIU).isEqualTo(0)
+        assertThat(d.explanation).doesNotContain("прогулка не в счёт")
+    }
+
+    @Test fun `at 184 and rising by 14 the walk no longer counts - the watch corrects as without it`() {
+        // 28.11.2026 12:34: «сахар 184, изменение +14 за 5 мин: нагрузка (прогулка 30 мин, хвост) — базал 80 %», then 249.
+        val f = afterLunchWalk(184.0, 14.0)
+        val withWalk = WatchRegulator().decide(f.inputs(activities = f.walkInItsTail()))
+        val withoutWalk = WatchRegulator().decide(f.inputs(activities = emptyList()))
+        assertThat(withWalk.rule).isEqualTo(WatchRegulator.Rule.CORRECTION)
+        assertThat(withWalk.rule).isEqualTo(withoutWalk.rule)
+        assertThat(withWalk.wantedPercent).isEqualTo(withoutWalk.wantedPercent)
+        assertThat(withWalk.smbTenthsIU).isEqualTo(withoutWalk.smbTenthsIU)
+        assertThat(withWalk.forecastMinMgdl).isEqualTo(withoutWalk.forecastMinMgdl)
+        assertThat(withWalk.smbTenthsIU).isGreaterThan(0)
+        assertThat(withWalk.explanation).contains("прогулка не в счёт: сахар от 180 и растёт")
+        assertThat(withoutWalk.explanation).doesNotContain("прогулка")
+    }
+
+    @Test fun `high but no longer rising, the walk counts again`() {
+        val f = afterLunchWalk(230.0, 0.0)
+        val d = WatchRegulator().decide(f.inputs(activities = f.walkInItsTail()))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.ACTIVITY)
+        assertThat(d.smbTenthsIU).isEqualTo(0)
+    }
+
+    @Test fun `a sport session is never set aside`() {
+        val f = afterLunchWalk(200.0, 10.0)
+        val d = WatchRegulator().decide(f.inputs(activities = listOf(ActivityRecord(f.minutesAgo(45.0), 30, "SPORT"))))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.ACTIVITY)
+        assertThat(d.smbTenthsIU).isEqualTo(0)
+        assertThat(d.explanation).doesNotContain("не в счёт")
+    }
+
     @Test fun `without a meal, high and rising glucose gets a microbolus, high and steady only basal`() {
         val rising = WatchRegulator().decide(Fixture().apply { glucose(170.0, 5.0) }.inputs(carbs = emptyList()))
         assertThat(rising.rule).isEqualTo(WatchRegulator.Rule.CORRECTION)

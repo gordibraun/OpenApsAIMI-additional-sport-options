@@ -40,3 +40,12 @@ data class ActivityContext(
     val useTailRemainingMinutes: Int = 0,
     val glucoseUseMgdlPer5m: Double = 0.0
 )
+
+/**
+ * What the algorithm works with: the walk the owner entered, set aside while glucose is already high and still
+ * rising - then as if no walk had been entered at all. See [app.aaps.core.objects.activity.WalkWhenHigh].
+ */
+fun ActivityContext.unlessWalkSetAside(glucoseMgdl: Double, deltaPer5Min: Double): ActivityContext =
+    if (app.aaps.core.objects.activity.WalkWhenHigh.setAside(manualMode, glucoseMgdl, deltaPer5Min))
+        ActivityContext(description = "Walk set aside: glucose high and rising")
+    else this

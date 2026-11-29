@@ -102,6 +102,9 @@ class WatchRegulator {
         /** Nothing holds basal back and the forecast runs above the target: insulin is added, as the phone would add it. */
         CORRECTION,
 
+        /** The forecast runs above the target, but the owner gave a dose himself within the half hour: the watch adds nothing to it. */
+        AFTER_OWNERS_BOLUS,
+
         /** Nothing calls for less basal than the profile. */
         ALL_CLEAR
     }
@@ -275,9 +278,17 @@ class WatchRegulator {
         val fastFall = trend.known && trend.delta < 0 &&
             (min(trend.delta, trend.shortAvgDelta) <= -FAST_FALL_PER_5_MIN || (trend.fallPerHour ?: 0.0) >= FAST_FALL_PER_HOUR)
 
+        // A walk is set aside while glucose is already high and still rising (owner's word, 29.11.2026; see
+        // WalkWhenHigh): neither the forecast, nor the basal cap, nor the hold on corrections counts it then.
+        val activityEntered = ActivityEffect.current(inputs.delivery.activities, now)
+        val walkSetAside = activityEntered != null &&
+            app.aaps.core.objects.activity.WalkWhenHigh.setAside(activityEntered.mode, bg, trend.delta.takeIf { trend.known })
+        val activity = activityEntered.takeUnless { walkSetAside }
+        val delivery = if (walkSetAside) inputs.delivery.without(checkNotNull(activityEntered)) else inputs.delivery
+
         val forecast = snapshot
             ?.takeIf { WatchForecast.usable(it, now) }
-            ?.let { runCatching { WatchForecast(it, trend, inputs.delivery, ::basalAt, now) }.getOrNull() }
+            ?.let { runCatching { WatchForecast(it, trend, delivery, ::basalAt, now) }.getOrNull() }
         val atProfile = forecast?.let { runCatching { it.series(basalNow) }.getOrNull() }
         val forecastMin = atProfile?.minOrNull()
         val forecastEnd = atProfile?.lastOrNull()
@@ -357,7 +368,7 @@ class WatchRegulator {
         // The phone keeps the pump at 80 % for a walk and 70 % for sport, from an hour before the
         // start to the end, fading over the tail; the forecast above already counts the glucose
         // the activity uses. The same cap here, so that the watch alone treats it the same way.
-        ActivityEffect.current(inputs.delivery.activities, now)?.let { activity ->
+        activity?.let { activity ->
             val factor = ActivityEffect.newInsulinFactor(activity, now)
             // The night after sport (owner's word, 30.10.2026): through the tail, from 22 to 7, no more than 80 %.
             val hourNow = inputs.hourOfDay(now)
@@ -418,11 +429,22 @@ class WatchRegulator {
             // target" and get insulin on top of it. Not for less than a third of a unit either -
             // each command is a connection to the pump - and not around a walk or a sport session.
             val falling = min(trend.delta, trend.shortAvgDelta) < 0.0
-            val activityNow = ActivityEffect.current(inputs.delivery.activities, now) != null
+            val activityNow = activity != null
             // Below the target only a meal under way justifies adding insulin: glucose climbing
             // out of a low with nothing eaten is a rebound, and insulin on it makes the next low.
             val highEnough = bg >= goal || (mealContext && bg > floorMgdl)
-            if (req >= MIN_CORRECTION_U && highEnough && !falling && !fastFall && !activityNow) {
+            // Half an hour after a dose the owner gave himself the watch adds nothing of its own - no micro-dose and
+            // no basal above profile (owner's word, 29.11.2026). The forecast an hour on runs high after any meal
+            // dose: the food acts before the insulin does. 21.11.2026 15:22-15:48: his 1.5 and 1.3 U for 21 g and
+            // 2.0 U on the pump, and the watch's 0.3 + 0.4 + 0.3 U on top within minutes of each; at 16:13 glucose
+            // was falling by 22 in five minutes and he ate 12 g to stop at 74. The phone already holds back so.
+            val ownersBolusAgoMs = inputs.delivery.ownersLastBolusAt(now)?.let { now - it }
+            val wouldCorrect = req >= MIN_CORRECTION_U && highEnough && !falling && !fastFall && !activityNow
+            if (wouldCorrect && ownersBolusAgoMs != null && ownersBolusAgoMs < AFTER_OWNERS_BOLUS_MS) {
+                rule = Rule.AFTER_OWNERS_BOLUS
+                text = "$glucoseText: прогноз $minPred (после ${peakSteps * 5} мин), цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
+                    "но ваша доза была ${ownersBolusAgoMs / 60_000L} мин назад: часы ничего не добавляют ${AFTER_OWNERS_BOLUS_MS / 60_000L} мин после неё"
+            } else if (wouldCorrect) {
                 insulinReq = req
                 val hour = inputs.hourOfDay(now)
                 val night = hour >= NIGHT_FROM_HOUR || hour < NIGHT_TO_HOUR
@@ -550,6 +572,8 @@ class WatchRegulator {
                 ),
             )
         }
+        if (walkSetAside)
+            text += " · прогулка не в счёт: сахар от ${app.aaps.core.objects.activity.WalkWhenHigh.HIGH_MGDL.toInt()} и растёт"
         return Decision(
             action, rule, wantedPercent, text, carbsHint, trend, forecastMin, forecastEnd, atProfile, asRunning, hold,
             iobNowU,
@@ -715,6 +739,9 @@ class WatchRegulator {
 
         /** Since any bolus, the pump's or the watch's: the phone's own interval between microboluses. */
         const val SMB_INTERVAL_MS = 5 * 60_000L
+
+        /** After a dose the owner gave himself the watch adds nothing of its own for this long. */
+        const val AFTER_OWNERS_BOLUS_MS = 30 * 60_000L
 
         /** Carbohydrates entered this long ago, or this much still on board, mean a meal is under way. */
         const val MEAL_CONTEXT_MS = 3 * 60 * 60_000L

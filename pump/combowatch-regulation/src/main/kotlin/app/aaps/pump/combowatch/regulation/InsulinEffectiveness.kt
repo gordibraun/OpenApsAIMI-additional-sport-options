@@ -54,6 +54,11 @@ object InsulinEffectiveness {
         if ((carbsOnBoardG ?: 0.0) >= MEAL_ON_BOARD_G) return Verdict.none(bg)
         val lastCarbsAt = listOfNotNull(carbsEnteredAtEpochMs, delivery.carbs.maxOfOrNull { it.atEpochMs }).maxOrNull()
         if (lastCarbsAt != null && nowEpochMs - lastCarbsAt in 0 until MEAL_WINDOW_MS) return Verdict.none(bg)
+        // A dose the owner has just given has not had time to act (owner's word, 29.11.2026). 28.11.2026 13:14:
+        // «инсулин почти не действует» came 19 minutes after his 1.5 U and 25 after his 2.5 U, for a meal that was
+        // not entered; an hour later glucose was down from 246 to 129 by itself. Of eleven such notices in ten
+        // days, five came 6 to 40 minutes after his last dose.
+        delivery.ownersLastBolusAt(nowEpochMs)?.let { at -> if (nowEpochMs - at < AFTER_OWNERS_BOLUS_MS) return Verdict.none(bg) }
         val residuals = forecasts.mapNotNull { made ->
             val age = nowEpochMs - made.atEpochMs
             if (age !in LOOKBACK_MIN_MS..LOOKBACK_MAX_MS) return@mapNotNull null
@@ -93,6 +98,9 @@ object InsulinEffectiveness {
     /** Without boluses in the window a high glucose is an unannounced meal or basal, not insulin failing. */
     const val WINDOW_MS = 2 * 60 * 60_000L
     const val MIN_BOLUS_U = 1.0
+
+    /** For this long after a dose the owner gave himself nothing is said: it has not acted yet. */
+    const val AFTER_OWNERS_BOLUS_MS = 60 * 60_000L
 
     /** With this much still being absorbed, a high sugar is the meal. */
     const val MEAL_ON_BOARD_G = 10.0

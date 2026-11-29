@@ -84,7 +84,13 @@ internal class AutonomyRunner(
      *
      * @return the journal entry, or null when there was nothing to decide.
      */
-    fun onReading(rehearsal: Boolean = false): JSONObject? {
+    fun onReading(rehearsal: Boolean = false): JSONObject? = decideAndAct(rehearsal, afterUncountedBolus = false)
+
+    /**
+     * @param afterUncountedBolus this is the second look at the same reading: the first one's micro-dose was not given,
+     *   because the pump showed a bolus the decision had not counted (see [UncountedBolus]); there is no third
+     */
+    private fun decideAndAct(rehearsal: Boolean, afterUncountedBolus: Boolean): JSONObject? {
         val mode = store.mode()
         val standing = standing()
         if (!rehearsal && (mode == AutonomyPolicy.Mode.OFF || standing != AutonomyPolicy.Standing.Alone)) return null
@@ -142,8 +148,17 @@ internal class AutonomyRunner(
                 val result = runOwnSmb(decision.smbTenthsIU)
                 val given = result?.bolus?.tenthsIU ?: 0
                 val done = result?.outcome == Outcome.DONE && given > 0
-                if (done) store.addSmb(app.aaps.pump.combowatch.regulation.BolusRecord(now, given / 10.0))
+                if (done) store.addSmb(app.aaps.pump.combowatch.regulation.BolusRecord(now, given / 10.0, smb = true))
                 entry.put("smbDone", done).put("smbOutcome", result?.outcome?.name ?: "NOT_SENT").put("smbReason", result?.reason ?: JSONObject.NULL)
+                // The pump showed a bolus this decision knew nothing of, and the micro-dose was held back for it.
+                // Then nothing else of the decision stands either - its basal was worked out without that bolus.
+                // It is written down as it was, and the reading is looked at again with the bolus counted.
+                if (!done && result?.reason?.startsWith(app.aaps.pump.combowatch.executor.UncountedBolus.PREFIX) == true) {
+                    entry.put("action", "WITHHELD")
+                    store.addToJournal(entry)
+                    note("Часы без телефона: ${result.reason}", now)
+                    return if (afterUncountedBolus) entry else decideAndAct(rehearsal, afterUncountedBolus = true)
+                }
                 note(
                     "Часы без телефона: микродоза ${given / 10.0} ЕД" +
                         (if (done) "" else " — не выполнено (${result?.reason ?: "помпа не привязана"})") + ". ${decision.explanation}",

@@ -28,8 +28,8 @@ android {
         create("manual") {
             dimension = "device"
             applicationIdSuffix = ".manual"
-            versionCode = 77
-            versionName = "0.77-glucose-fill"
+            versionCode = 78
+            versionName = "0.78-uncounted-bolus"
             buildConfigField("boolean", "MANUAL_TARGET", "true")
         }
     }

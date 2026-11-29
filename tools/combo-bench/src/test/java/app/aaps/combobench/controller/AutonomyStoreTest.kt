@@ -32,6 +32,28 @@ class AutonomyStoreTest {
         PumpEvent(0, PumpEvent.Type.TBR_STARTED, at, tbrPercentage = percent, tbrDurationMinutes = minutes, tbrType = "normal")
     private fun ended(at: Long) = PumpEvent(0, PumpEvent.Type.TBR_ENDED, at)
 
+    @Test fun aBolusIsKeptWithWhoseItWasTheLoopsOrTheOwners() {
+        // The loop's micro-dose, the owner's dose through the watch, and one from the pump's own buttons.
+        store.onPumpEvent(PumpEvent(0, PumpEvent.Type.BOLUS_INFUSED, ago(40), bolusId = 1, bolusTenthsIU = 3, bolusKind = BolusKind.SMB), byWatch = false)
+        store.onPumpEvent(PumpEvent(0, PumpEvent.Type.BOLUS_INFUSED, ago(20), bolusId = 2, bolusTenthsIU = 15, bolusKind = BolusKind.NORMAL), byWatch = false)
+        store.onPumpEvent(PumpEvent(0, PumpEvent.Type.BOLUS_INFUSED, ago(5), bolusId = 3, bolusTenthsIU = 20), byWatch = true)
+        val kept = store.delivery().boluses.sortedBy { it.atEpochMs }
+        assertEquals(listOf(true, false, false), kept.map { it.smb })
+        assertEquals(ago(5), store.delivery().ownersLastBolusAt(now))
+        assertEquals(ago(20), store.delivery().ownersLastBolusAt(ago(6)))
+        // Read back from the file by a store that starts anew, it is the same.
+        val again = AutonomyStore(files) { now }.delivery().boluses.sortedBy { it.atEpochMs }
+        assertEquals(kept, again)
+    }
+
+    @Test fun aRecordFromBeforeTheKindWasKeptReadsAsTheOwnersDose() {
+        files.write(
+            AutonomyStore.DELIVERY_FILE,
+            JSONObject().put("tbrs", org.json.JSONArray()).put("boluses", org.json.JSONArray().put(JSONObject().put("at", ago(10)).put("units", 0.3).put("learned", ago(10))))
+        )
+        assertFalse(store.delivery().boluses.single().smb)
+    }
+
     @Test fun untilTheOwnerChoosesTheWatchOnlyObserves() {
         assertEquals(AutonomyPolicy.Mode.OBSERVE, store.mode())
         store.setMode(AutonomyPolicy.Mode.ACTIVE)
