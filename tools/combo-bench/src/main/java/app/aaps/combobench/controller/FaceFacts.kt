@@ -43,8 +43,35 @@ class FaceFacts(
     /** The walk or sport session entered on the watch that matters now, if any. */
     val activity: ActivityRecord? = null,
     /** Grams of carbohydrate that would bring the forecast back up to the target; null when none are needed. */
-    val carbsNeededG: Int? = null
+    val carbsNeededG: Int? = null,
+    /** The alert screen the pump shows - an error has stopped it - as a word for the face and in full; null when none. See PumpAlerts. */
+    val pumpScreenWord: String? = null,
+    val pumpScreenWords: String? = null,
+    /** The pump's battery or cartridge running low, as a word for the face and in full; null when neither is. */
+    val pumpSupplyWord: String? = null,
+    val pumpSupplyWords: String? = null
 ) {
+
+    /**
+     * The pump in one word, for the face. A pump that has stopped comes first; then one that does not answer;
+     * then a battery or a cartridge running low. Until 29.11.2026 a battery two days from stopping the pump
+     * read «помпа ✓» here.
+     */
+    fun pumpWord(): String = when {
+        heldPump == null       -> "нет помпы"
+        pumpScreenWord != null -> pumpScreenWord
+        !pumpReachable         -> "помпа ✗"
+        pumpSupplyWord != null -> pumpSupplyWord
+        else                   -> "помпа ✓"
+    }
+
+    /** The same in words, for the face's long text: nothing that [pumpWord] left out for want of room is left out here. */
+    fun pumpWords(): String = when {
+        heldPump == null        -> "помпа к часам не привязана"
+        pumpScreenWords != null -> pumpScreenWords
+        pumpReachable           -> "помпа отвечает"
+        else                    -> "помпа не отвечает"
+    } + (pumpSupplyWords?.takeIf { heldPump != null }?.let { "; $it" } ?: "")
 
     /** The temporary basal running now, as far as the controller knows. */
     class Tbr(val percent: Int, val endsAtEpochMs: Long)

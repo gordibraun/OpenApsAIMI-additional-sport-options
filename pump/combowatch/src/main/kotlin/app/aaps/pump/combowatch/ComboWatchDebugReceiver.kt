@@ -47,6 +47,9 @@ import javax.inject.Inject
  * the phone missed - say, boluses the pump reported while AAPS was turning its history away.
  * Records are keyed on the pump's own ids, so one filed twice is filed once.
  *
+ * And `--es cmd PUMP_ALERT --es what BATTERY_LOW|BATTERY_EMPTY|RESERVOIR|E2|W4|CLEAR` shows what the owner is told about
+ * the pump's battery, cartridge or an alert screen, marked «ПРОВЕРКА»; an error (E..) sounds the alarm until CLEAR.
+ *
  * And `--es cmd TRIAL_NOTE [--es text '...']` puts a test line through the path of the rules on trial (main
  * screen list, lease, watch journal and notice); it changes no dose and counts as neither rule acting.
  *
@@ -81,6 +84,14 @@ class ComboWatchDebugReceiver : DaggerBroadcastReceiver() {
         if (cmd == "LINK_RESET") {
             plugin.forceLinkReset(intent.getStringExtra("reason") ?: "проверка с adb")
             val answer = JSONObject().put("tag", tag).put("cmd", cmd).put("asked", true)
+            runCatching { out.writeText(answer.toString()) }
+            aapsLogger.info(LTag.PUMP, "combowatch debug: $answer")
+            return
+        }
+        if (cmd == "PUMP_ALERT") {
+            // What the owner is told about the pump - battery low or empty, cartridge low, an error or warning screen -
+            // shown the way the real notice is and marked «ПРОВЕРКА». Nothing is remembered; the pump is not touched.
+            val answer = JSONObject().put("tag", tag).put("cmd", cmd).put("shown", plugin.rehearsePumpAlert(intent.getStringExtra("what") ?: "BATTERY_LOW"))
             runCatching { out.writeText(answer.toString()) }
             aapsLogger.info(LTag.PUMP, "combowatch debug: $answer")
             return

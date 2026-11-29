@@ -28,8 +28,8 @@ android {
         create("manual") {
             dimension = "device"
             applicationIdSuffix = ".manual"
-            versionCode = 75
-            versionName = "0.75-low-hold"
+            versionCode = 76
+            versionName = "0.76-pump-alerts"
             buildConfigField("boolean", "MANUAL_TARGET", "true")
         }
     }

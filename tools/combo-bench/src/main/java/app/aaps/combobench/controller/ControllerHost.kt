@@ -25,6 +25,7 @@ import app.aaps.pump.combowatch.protocol.ComboWatchProtocol
 import app.aaps.pump.combowatch.protocol.CommandKind
 import app.aaps.pump.combowatch.protocol.ControlLease
 import app.aaps.pump.combowatch.protocol.Outcome
+import app.aaps.pump.combowatch.protocol.PumpAlerts
 import app.aaps.pump.combowatch.protocol.PumpEvent
 import app.aaps.pump.combowatch.protocol.PumpSnapshot
 import app.aaps.pump.combowatch.protocol.RegulationSnapshot
@@ -75,6 +76,15 @@ internal class ControllerHost private constructor(context: Context) {
     @Volatile private var pumpReachable = false
     /** When a command last failed to reach the pump; zero when none did since the last read. */
     @Volatile private var pumpNotReachedAtEpochMs = 0L
+
+    /** The alert screen the last command failed on - an error that stopped the pump, as a rule - until the pump is read again. See [PumpAlerts]. */
+    @Volatile private var pumpScreen: PumpAlerts.Screen? = null
+    @Volatile private var pumpScreenToldAtEpochMs = 0L
+
+    /** What the pump itself has warned of (its W1, W2) since it was last read; the driver confirms those screens for the owner. */
+    private val pumpWarned: MutableSet<PumpAlerts.Supply> = java.util.Collections.synchronizedSet(HashSet())
+    @Volatile private var pumpToldCache: PumpAlerts.Told? = null
+    private val pumpAlertLock = Any()
 
     /** What the watch keeps for the time it may be on its own. */
     val autonomy = AutonomyStore(files)
@@ -150,11 +160,16 @@ internal class ControllerHost private constructor(context: Context) {
             if (event.type == PumpEvent.Type.BOLUS_INFUSED) ownerReadFinds?.let { finds -> synchronized(finds) { finds.add(event) } }
             // A bolus or a basal change shows on the face at once, not at its next scheduled redraw.
             if (event.type == PumpEvent.Type.BOLUS_INFUSED || event.type == PumpEvent.Type.TBR_STARTED || event.type == PumpEvent.Type.TBR_ENDED) refreshFace()
+            // The pump's own warning of its battery or cartridge: told to the owner with the reading that ends this session.
+            if (event.type == PumpEvent.Type.BATTERY_LOW) pumpWarned += PumpAlerts.Supply.BATTERY
+            if (event.type == PumpEvent.Type.RESERVOIR_LOW) pumpWarned += PumpAlerts.Supply.RESERVOIR
         },
         onPumpRead = { snapshot, boluses ->
             lastSnapshot = snapshot
             pumpReachable = true
             pumpNotReachedAtEpochMs = 0L
+            runCatching { pumpScreenGone() }
+            runCatching { lookAtPumpSupplies(snapshot) }
             runCatching { autonomy.syncWithPump(snapshot.readAtEpochMs, snapshot.tbrRunning, snapshot.tbrPercentage, snapshot.tbrRemainingMinutes) }
             executor.reconcile(snapshot, boluses)
         }
@@ -198,7 +213,145 @@ internal class ControllerHost private constructor(context: Context) {
             pumpNotReachedAtEpochMs = System.currentTimeMillis()
         }
         result.snapshot?.let { lastSnapshot = it }
+        runCatching { lookAtPumpScreen(result) }
         refreshFace()
+    }
+
+    // ---- what the pump says about itself: battery, cartridge, error screens; see [PumpAlerts] -----------------
+
+    private fun pumpTold(): PumpAlerts.Told = pumpToldCache ?: runCatching {
+        if (files.exists(PUMP_ALERTS_FILE)) PumpAlerts.Told.fromJson(files.read(PUMP_ALERTS_FILE)) else PumpAlerts.Told()
+    }.getOrDefault(PumpAlerts.Told()).also { pumpToldCache = it }
+
+    /**
+     * The pump's battery and cartridge, as last read. The watch is the one that is always with the pump - of the
+     * two days the battery ran down in November 2026 the phone was out of reach for hours - so it says this
+     * itself, on the wrist: once when first seen, then by day, six hours apart. Looked at with every reading of
+     * the pump and, for the reminders, whenever the phone or the sensor gives the watch a reason to be awake.
+     */
+    private fun lookAtPumpSupplies(snapshot: PumpSnapshot? = savedSnapshot()) = synchronized(pumpAlertLock) {
+        val warned = synchronized(pumpWarned) { pumpWarned.toSet().also { pumpWarned.clear() } }
+        if (snapshot == null && warned.isEmpty()) return@synchronized
+        val now = System.currentTimeMillis()
+        val told = pumpTold()
+        val step = PumpAlerts.supplies(now, java.util.TimeZone.getDefault(), snapshot?.batteryState, snapshot?.reservoirUnits, told, warned)
+        step.cleared.forEach {
+            cancelPumpNotice(supplyNotificationId(it))
+            journalLine(now, "PUMP_ALERT", if (it == PumpAlerts.Supply.BATTERY) "Батарейка помпы заменена" else "Картридж помпы заменён")
+        }
+        step.notices.forEach { (supply, notice) ->
+            journalLine(now, "PUMP_ALERT", notice.full)
+            notifyPump(supplyNotificationId(supply), notice)
+        }
+        if (step.told != told) {
+            pumpToldCache = step.told
+            files.write(PUMP_ALERTS_FILE, step.told.toJson())
+        }
+    }
+
+    private fun supplyNotificationId(supply: PumpAlerts.Supply) =
+        if (supply == PumpAlerts.Supply.BATTERY) PUMP_BATTERY_NOTIFICATION_ID else PUMP_RESERVOIR_NOTIFICATION_ID
+
+    /**
+     * A command failed on a screen of the pump: an error, with which the pump has stopped delivering (E2 on
+     * 28.11.2026 was a line in a log and a cross on the face), or a warning the driver cannot put away. Said at
+     * once, at any hour, and again for as long as commands keep failing on it: see [PumpAlerts.repeatAfterMs].
+     */
+    private fun lookAtPumpScreen(result: ComboResult) {
+        if (result.outcome == Outcome.DONE) { pumpScreenGone(); return }
+        val screen = PumpAlerts.screenIn(result.reason) ?: return
+        val now = System.currentTimeMillis()
+        val again = screen == pumpScreen
+        pumpScreen = screen
+        if (again && now - pumpScreenToldAtEpochMs < PumpAlerts.repeatAfterMs(screen)) return
+        pumpScreenToldAtEpochMs = now
+        val notice = PumpAlerts.notice(screen)
+        journalLine(now, "PUMP_ALERT", notice.full)
+        notifyPump(PUMP_SCREEN_NOTIFICATION_ID, notice)
+    }
+
+    /** The pump carried out a command or was read: whatever screen it showed has been dealt with. */
+    private fun pumpScreenGone() {
+        if (pumpScreen == null) return
+        pumpScreen = null
+        pumpScreenToldAtEpochMs = 0L
+        cancelPumpNotice(PUMP_SCREEN_NOTIFICATION_ID)
+        journalLine(System.currentTimeMillis(), "PUMP_ALERT", "Помпа снова отвечает")
+    }
+
+    /**
+     * On the wrist: a short double buzz for a supply running low; a long insistent one for a pump that has
+     * stopped, or a battery about to stop it.
+     */
+    private fun notifyPump(id: Int, notice: PumpAlerts.Notice, rehearsal: Boolean = false) {
+        runCatching {
+            val manager = context.getSystemService(android.app.NotificationManager::class.java)
+            val channel = if (notice.urgent) PUMP_STOPPED_CHANNEL else PUMP_SUPPLY_CHANNEL
+            val pattern = if (notice.urgent) longArrayOf(0, 800, 300, 800, 300, 800, 300, 800) else longArrayOf(0, 300, 150, 300)
+            manager.createNotificationChannel(
+                android.app.NotificationChannel(channel, if (notice.urgent) "Помпа остановилась" else "Помпа: батарейка и инсулин", android.app.NotificationManager.IMPORTANCE_HIGH).apply {
+                    enableVibration(true)
+                    vibrationPattern = pattern
+                }
+            )
+            val open = PendingIntent.getActivity(
+                context, 10, Intent(context, app.aaps.combobench.ControlLogActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            // Taken down first, so that a reminder of what is still on the list buzzes again.
+            manager.cancel(id)
+            manager.notify(
+                id,
+                android.app.Notification.Builder(context, channel)
+                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                    .setContentTitle(if (rehearsal) "ПРОВЕРКА. ${notice.title}" else notice.title)
+                    .setContentText(notice.text)
+                    .setStyle(android.app.Notification.BigTextStyle().bigText(notice.text))
+                    .setCategory(android.app.Notification.CATEGORY_ALARM)
+                    .setContentIntent(open)
+                    .setAutoCancel(true)
+                    .build()
+            )
+            if (notice.urgent) buzzAsAlarm(pattern)
+        }.onFailure { Log.w("ComboController", "pump notice not shown: ${it.javaClass.simpleName}: ${it.message}") }
+        refreshFace()
+    }
+
+    /**
+     * The watch's own vibration as an alarm, besides the one its notification makes: for a pump that has stopped.
+     * On the owner's watch this adds nothing as things stand - 29.11.2026: the system's «vibrate» switch is off
+     * there and any vibration an app asks for itself comes back "ignored for settings", whatever it is asked as;
+     * what is felt on the wrist is the notification's own. Kept for a watch on which that switch is on.
+     */
+    private fun buzzAsAlarm(pattern: LongArray) = runCatching {
+        @Suppress("DEPRECATION")
+        context.getSystemService(android.os.Vibrator::class.java)?.vibrate(
+            android.os.VibrationEffect.createWaveform(pattern, -1),
+            android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build()
+        )
+    }
+
+    private fun cancelPumpNotice(id: Int) = runCatching { context.getSystemService(android.app.NotificationManager::class.java).cancel(id) }
+
+    /**
+     * From adb: a notice about the pump shown the way the real one is, marked «ПРОВЕРКА». Nothing is remembered,
+     * nothing is written to the journal and the pump is not touched.
+     */
+    fun rehearsePumpAlert(what: String): String {
+        if (what == "CLEAR") {
+            listOf(PUMP_SCREEN_NOTIFICATION_ID, PUMP_BATTERY_NOTIFICATION_ID, PUMP_RESERVOIR_NOTIFICATION_ID).forEach { cancelPumpNotice(it) }
+            return "cleared"
+        }
+        val (id, notice) = when (what) {
+            "BATTERY_LOW"   -> PUMP_BATTERY_NOTIFICATION_ID to PumpAlerts.batteryLow()
+            "BATTERY_EMPTY" -> PUMP_BATTERY_NOTIFICATION_ID to PumpAlerts.batteryEmpty()
+            "RESERVOIR"     -> PUMP_RESERVOIR_NOTIFICATION_ID to PumpAlerts.reservoirLow(18)
+            else            -> PUMP_SCREEN_NOTIFICATION_ID to PumpAlerts.notice(
+                Regex("^([EW])(\\d+)$").find(what)?.let { PumpAlerts.Screen(it.groupValues[1] == "E", it.groupValues[2].toInt()) } ?: return "unknown: $what"
+            )
+        }
+        notifyPump(id, notice, rehearsal = true)
+        return notice.full
     }
 
     /**
@@ -1168,6 +1321,7 @@ internal class ControllerHost private constructor(context: Context) {
     /** Let the regulator look at the newest reading; see [AutonomyRunner.onReading]. */
     fun regulate(rehearsal: Boolean = false): JSONObject? = synchronized(pumpTurn) {
         val entry = runner.onReading(rehearsal)
+        if (!rehearsal) runCatching { lookAtPumpSupplies() }
         if (rehearsal && entry != null) files.write(REHEARSAL_FILE, entry)
         if (!rehearsal && entry != null) refreshFace()
         entry
@@ -1391,6 +1545,8 @@ internal class ControllerHost private constructor(context: Context) {
         )
         files.write(HEARTBEAT_FILE, heartbeat.toJson())
         toPhone(ComboWatchProtocol.PATH_HEARTBEAT, heartbeat.toJson())
+        // A reminder of a low battery or cartridge falls due between readings of the pump as well.
+        runCatching { lookAtPumpSupplies() }
         refreshFace()
     }
 
@@ -1569,7 +1725,11 @@ internal class ControllerHost private constructor(context: Context) {
             carbsNeededWithinMin = neededWithin,
             targetMgdl = phoneSnapshot?.targetMgdl?.takeIf { it.isFinite() && it > 0 },
             activity = activity,
-            carbsNeededG = carbsNeeded
+            carbsNeededG = carbsNeeded,
+            pumpScreenWord = pumpScreen?.let { PumpAlerts.faceWord(it, null, null) },
+            pumpScreenWords = pumpScreen?.let { PumpAlerts.faceWords(it, null, null) },
+            pumpSupplyWord = PumpAlerts.faceWord(null, pump?.batteryState, pump?.reservoirUnits, pumpTold()),
+            pumpSupplyWords = PumpAlerts.faceWords(null, pump?.batteryState, pump?.reservoirUnits, pumpTold())
         )
     }
 
@@ -1736,6 +1896,12 @@ internal class ControllerHost private constructor(context: Context) {
         private const val SAMPLES_FLUSH_MS = 15 * 60_000L
         private const val SAMPLES_SAVE_MS = 5 * 60_000L
         private const val SAMPLES_KEEP_DAYS = 14
+        private const val PUMP_ALERTS_FILE = "pump-alerts.json"
+        private const val PUMP_STOPPED_CHANNEL = "combo-pump-stopped"
+        private const val PUMP_SUPPLY_CHANNEL = "combo-pump-supplies"
+        private const val PUMP_SCREEN_NOTIFICATION_ID = 48
+        private const val PUMP_BATTERY_NOTIFICATION_ID = 49
+        private const val PUMP_RESERVOIR_NOTIFICATION_ID = 50
         private const val INSULIN_CHANNEL = "combo-insulin-check"
         private const val INSULIN_NOTIFICATION_ID = 43
 

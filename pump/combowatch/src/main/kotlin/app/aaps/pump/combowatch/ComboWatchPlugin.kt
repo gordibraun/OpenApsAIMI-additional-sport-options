@@ -44,6 +44,7 @@ import app.aaps.pump.combowatch.protocol.ComboWatchProtocol
 import app.aaps.pump.combowatch.protocol.CommandKind
 import app.aaps.pump.combowatch.protocol.Outcome
 import app.aaps.pump.combowatch.protocol.ActivitySamples
+import app.aaps.pump.combowatch.protocol.PumpAlerts
 import app.aaps.pump.combowatch.protocol.PumpEvent
 import app.aaps.pump.combowatch.protocol.PumpSnapshot
 import app.aaps.pump.combowatch.protocol.TbrKind
@@ -223,6 +224,8 @@ class ComboWatchPlugin @Inject constructor(
                     .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: glucose relay guard failed: ${it.javaClass.simpleName}: ${it.message}") }
                 runCatching { guardWearLink() }
                     .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: wear link guard failed: ${it.javaClass.simpleName}: ${it.message}") }
+                runCatching { guardPumpSupplies() }
+                    .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: pump supplies guard failed: ${it.javaClass.simpleName}: ${it.message}") }
                 delay(LEASE_RENEW_INTERVAL_MS)
             }
         }
@@ -312,6 +315,117 @@ class ComboWatchPlugin @Inject constructor(
             },
             Notification.NORMAL, 30
         )
+    }
+
+    // ---- what the pump says about itself: battery, cartridge, error screens ----------------------
+
+    private val pumpAlertPrefs by lazy { context.getSharedPreferences(PUMP_ALERT_PREFS, Context.MODE_PRIVATE) }
+
+    @Volatile private var pumpScreenTold: PumpAlerts.Screen? = null
+    @Volatile private var pumpScreenToldAtEpochMs = 0L
+
+    /**
+     * The pump's battery and cartridge, as the watch last read them: the owner is told when one runs low and
+     * reminded by day. Until 29.11.2026 a low battery was "25 %" on the pump's tab and nothing else - for two
+     * days, until the pump stopped with it at night. See [PumpAlerts].
+     *
+     * @param pumpWarned what the pump itself has just warned of (the driver on the watch confirms those screens)
+     */
+    @Synchronized
+    private fun guardPumpSupplies(pumpWarned: Set<PumpAlerts.Supply> = emptySet()) {
+        val pump = snapshot
+        if (pump == null && pumpWarned.isEmpty()) return
+        val told = runCatching { PumpAlerts.Told.fromJson(JSONObject(pumpAlertPrefs.getString(PUMP_ALERT_TOLD, null) ?: "{}")) }.getOrDefault(PumpAlerts.Told())
+        val step = PumpAlerts.supplies(System.currentTimeMillis(), java.util.TimeZone.getDefault(), pump?.batteryState, pump?.reservoirUnits, told, pumpWarned)
+        step.cleared.forEach {
+            uiInteraction.dismissNotification(pumpNoticeId(it))
+            link.note(if (it == PumpAlerts.Supply.BATTERY) "батарейка помпы заменена" else "картридж помпы заменён")
+        }
+        step.notices.forEach { (supply, notice) -> tellAboutPump(pumpNoticeId(supply), notice) }
+        if (step.told != told) pumpAlertPrefs.edit().putString(PUMP_ALERT_TOLD, step.told.toJson().toString()).apply()
+    }
+
+    private fun pumpNoticeId(supply: PumpAlerts.Supply) = if (supply == PumpAlerts.Supply.BATTERY) PUMP_BATTERY_NOTICE else PUMP_RESERVOIR_NOTICE
+
+    /**
+     * The pump's own warning (W1 cartridge, W2 battery), which the driver on the watch has confirmed for the
+     * owner. One that reaches the phone long after it was shown - the watch was out of touch - is history: what
+     * the pump reads now is what counts.
+     */
+    private fun pumpWarnedOf(supply: PumpAlerts.Supply, event: PumpEvent) {
+        if (System.currentTimeMillis() - event.timestampEpochMs > PUMP_WARNING_FRESH_MS) return
+        guardPumpSupplies(setOf(supply))
+    }
+
+    /**
+     * A command came back: did it fail on a screen of the pump - an error that stopped it, or a warning the
+     * driver cannot put away? E2 on 28.11.2026 arrived as "pump not reached: AlertScreenException: RT alert
+     * screen appeared with content: Error(code=2, state=ERROR_TEXT)" and that was all the phone made of it.
+     * Said in the owner's words; an error as an alarm, at any hour. A command the pump carries out takes the
+     * alarm away.
+     */
+    private fun tellAboutPumpScreen(result: ComboResult) {
+        val now = System.currentTimeMillis()
+        val screen = if (result.outcome == Outcome.DONE) null else PumpAlerts.screenIn(result.reason)
+        if (screen == null) {
+            if (result.outcome == Outcome.DONE && pumpScreenTold != null) {
+                pumpScreenTold = null
+                uiInteraction.dismissNotification(Notification.COMBO_PUMP_ALARM)
+                link.note("помпа снова выполняет команды")
+            }
+            return
+        }
+        // The same screen again: the alarm of the first time is still on the list, or the owner has put it away
+        // and is at the pump. Said anew only after a while.
+        val again = screen == pumpScreenTold
+        if (again && now - pumpScreenToldAtEpochMs < PumpAlerts.repeatAfterMs(screen)) return
+        pumpScreenTold = screen
+        pumpScreenToldAtEpochMs = now
+        val notice = PumpAlerts.notice(screen)
+        // An alarm that is still sounding is left to sound - it grows louder with time, and starting it over would
+        // make it quiet again. Only one the owner has put away starts anew.
+        tellAboutPump(Notification.COMBO_PUMP_ALARM, notice, replace = !(again && notice.urgent))
+    }
+
+    /**
+     * @param replace take what stands on the list under this id away first. The list does nothing with a notice
+     *   whose id it already holds but move its time - no sound, no new text - so a reminder, or an alarm that
+     *   takes the place of a milder notice, has to clear the place for itself.
+     */
+    private fun tellAboutPump(id: Int, notice: PumpAlerts.Notice, rehearsal: Boolean = false, replace: Boolean = true) {
+        val text = if (rehearsal) "ПРОВЕРКА. ${notice.full}" else notice.full
+        link.note(text)
+        aapsLogger.warn(LTag.PUMP, "combowatch: pump alert: $text")
+        scope.launch {
+            if (replace) {
+                uiInteraction.dismissNotification(id)
+                // The two reach the list by separate routes: without a pause the new one could be taken away instead.
+                delay(NOTICE_REPLACE_PAUSE_MS)
+            }
+            if (notice.urgent) uiInteraction.addNotificationWithSound(id, text, Notification.URGENT, app.aaps.core.ui.R.raw.alarm)
+            else uiInteraction.addNotificationValidFor(id, text, Notification.NORMAL, SUPPLY_NOTICE_VALID_MINUTES)
+        }
+    }
+
+    /**
+     * From adb (debug builds): a notice about the pump, shown the way the real one is and marked as a rehearsal.
+     * Nothing is remembered and nothing about the pump is asked or changed. See the debug receiver.
+     */
+    fun rehearsePumpAlert(what: String): String {
+        if (what == "CLEAR") {
+            listOf(Notification.COMBO_PUMP_ALARM, PUMP_BATTERY_NOTICE, PUMP_RESERVOIR_NOTICE).forEach { uiInteraction.dismissNotification(it) }
+            return "cleared"
+        }
+        val (id, notice) = when (what) {
+            "BATTERY_LOW"   -> PUMP_BATTERY_NOTICE to PumpAlerts.batteryLow()
+            "BATTERY_EMPTY" -> PUMP_BATTERY_NOTICE to PumpAlerts.batteryEmpty()
+            "RESERVOIR"     -> PUMP_RESERVOIR_NOTICE to PumpAlerts.reservoirLow(18)
+            else            -> Notification.COMBO_PUMP_ALARM to PumpAlerts.notice(
+                Regex("^([EW])(\\d+)$").find(what)?.let { PumpAlerts.Screen(it.groupValues[1] == "E", it.groupValues[2].toInt()) } ?: return "unknown: $what"
+            )
+        }
+        tellAboutPump(id, notice, rehearsal = true)
+        return notice.full
     }
 
     override fun onStop() {
@@ -731,13 +845,9 @@ class ComboWatchPlugin @Inject constructor(
                 level = Notification.URGENT
             )
 
-            PumpEvent.Type.BATTERY_LOW          -> uiInteraction.addNotification(
-                Notification.COMBO_PUMP_ALARM, text = rh.gs(R.string.combowatch_battery_low), level = Notification.NORMAL
-            )
+            PumpEvent.Type.BATTERY_LOW          -> pumpWarnedOf(PumpAlerts.Supply.BATTERY, event)
 
-            PumpEvent.Type.RESERVOIR_LOW        -> uiInteraction.addNotification(
-                Notification.COMBO_PUMP_ALARM, text = rh.gs(R.string.combowatch_reservoir_low), level = Notification.NORMAL
-            )
+            PumpEvent.Type.RESERVOIR_LOW        -> pumpWarnedOf(PumpAlerts.Supply.RESERVOIR, event)
 
             // What the watch decided by itself while the phone was away, kept with the treatments
             // so that the stops it made can be read next to the glucose curve.
@@ -1037,7 +1147,7 @@ class ComboWatchPlugin @Inject constructor(
             maxBolusTenthsIU = watchBolusLimitTenths(),
             basalProfileFactors = basalProfileFactors
         )
-    }
+    }.also { result -> runCatching { tellAboutPumpScreen(result) } }
 
     /**
      * The owner's "max bolus" from the phone's safety settings, in tenths of a unit, for the
@@ -1133,6 +1243,16 @@ class ComboWatchPlugin @Inject constructor(
         private const val COMMAND_VALID_MS = 4 * 60_000L
         private const val BOLUS_VALID_MS = 2 * 60_000L
         private const val COMMAND_TIMEOUT_MS = 12 * 60_000L
+
+        private const val PUMP_ALERT_PREFS = "combowatch_pump_alerts"
+        private const val PUMP_ALERT_TOLD = "told"
+        private const val PUMP_BATTERY_NOTICE = 9751
+        private const val PUMP_RESERVOIR_NOTICE = 9752
+
+        /** A reminder stays on the list until the next one is due. */
+        private const val SUPPLY_NOTICE_VALID_MINUTES = 6 * 60
+        private const val NOTICE_REPLACE_PAUSE_MS = 2_000L
+        private const val PUMP_WARNING_FRESH_MS = 30 * 60_000L
 
         private const val TBR_ORDER_PREFS = "combowatch_tbr_order"
         private const val TBR_ORDER_SEQ = "newestStartSeq"

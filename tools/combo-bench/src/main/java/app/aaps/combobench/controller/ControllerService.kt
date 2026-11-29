@@ -104,6 +104,7 @@ class ControllerService : Service() {
             PATH_TRIAGE_CHECK                  -> host.triageCheckAfterSetChange()
             PATH_LOW_HOLD                      -> host.holdOnLow()
             PATH_LOW_HOLD_REHEARSAL            -> host.holdOnLow(rehearsal = true)
+            PATH_PUMP_ALERT_REHEARSAL          -> Log.i(TAG, "pump alert rehearsal: ${host.rehearsePumpAlert(payload ?: "BATTERY_LOW")}")
         }
     }
 
@@ -150,6 +151,9 @@ class ControllerService : Service() {
         /** The low-glucose hold's look at the pump, a little after the reading that called for it; see [ControllerHost.holdOnLow]. */
         internal const val PATH_LOW_HOLD = "/controller/low-hold"
         internal const val PATH_LOW_HOLD_REHEARSAL = "/controller/low-hold-rehearsal"
+
+        /** A notice about the pump shown from here, where the real ones come from: this service is in the foreground while it works. */
+        internal const val PATH_PUMP_ALERT_REHEARSAL = "/controller/pump-alert-rehearsal"
 
         /** How often the watch looks by itself while it leads and the sensor is silent. */
         internal const val TICK_MS = 5 * 60_000L
@@ -285,7 +289,7 @@ class ControllerInboundReceiver : BroadcastReceiver() {
  * Drives the controller from adb, standing in for the phone, so that it can be tested against the
  * pump on its own. Guarded by the DUMP permission, which the shell holds and ordinary apps do not,
  * compiled to do nothing outside debug builds, and limited to the off-body test pump: with any
- * other pump paired only STATE, REHEARSAL, LOW_HOLD and OWNER_READ work. The first three touch nothing; the last
+ * other pump paired only STATE, REHEARSAL, LOW_HOLD, PUMP_ALERT and OWNER_READ work. The first four touch nothing; the last
  * is the owner's «Обновить с помпы» - one reading of the pump, which changes nothing on it.
  *
  *   am broadcast -n <pkg>/app.aaps.combobench.controller.ControllerDebugReceiver --es cmd STATUS
@@ -295,6 +299,7 @@ class ControllerInboundReceiver : BroadcastReceiver() {
  *   ... --es cmd STATE
  *   ... --es cmd REHEARSAL
  *   ... --es cmd LOW_HOLD                                           (a rehearsal too: nothing is done)
+ *   ... --es cmd PUMP_ALERT --es what BATTERY_LOW|BATTERY_EMPTY|RESERVOIR|E2|W4|CLEAR   (a notice as the owner gets it)
  *   ... --es cmd TRIAGE [--es screen HOME|SET|RESIST|ADVICE]
  *   ... --es cmd OWNER_READ [--ez screen true]
  *   ... --es cmd TAP [--ei taps 3] [--es plain log|controller]     (am broadcast --allow-background-activity-starts ...)
@@ -312,6 +317,9 @@ class ControllerDebugReceiver : BroadcastReceiver() {
             "STATE"  -> { ControllerService.start(context, ControllerService.PATH_STATE, null); return }
             // Touches nothing either: shows what the watch would decide right now, into a file.
             "REHEARSAL" -> { ControllerService.start(context, ControllerService.PATH_REHEARSAL, null); return }
+            // What the owner is told about the pump - battery, cartridge, an error screen - shown as the real notice is,
+            // marked «ПРОВЕРКА»; nothing is remembered and the pump is not touched. --es what CLEAR takes them down.
+            "PUMP_ALERT" -> { ControllerService.start(context, ControllerService.PATH_PUMP_ALERT_REHEARSAL, intent.getStringExtra("what") ?: "BATTERY_LOW"); return }
             // Touches nothing: what the low-glucose hold makes of the present moment, into files/low-hold-rehearsal.json.
             "LOW_HOLD" -> { ControllerService.start(context, ControllerService.PATH_LOW_HOLD_REHEARSAL, null); return }
             // Opens the owner's triage screen (not exported), at the sub-screen named by --es screen; for looking at it from adb.

@@ -123,11 +123,7 @@ class LinkComplicationService : FactsComplicationService() {
 
     override fun build(facts: FaceFacts?): ComplicationData {
         if (facts == null) return short("—", FaceComplications.plain("связь"), "Состояние связи неизвестно", FaceComplications.openLog(this))
-        val pump = when {
-            facts.heldPump == null -> "нет помпы"
-            facts.pumpReachable    -> "помпа ✓"
-            else                   -> "помпа ✗"
-        }
+        val pump = facts.pumpWord()
         val who: ComplicationText =
             if (facts.phoneHeardEpochMs > 0L) FaceComplications.sinceMinutes(facts.phoneHeardEpochMs, "тел ^1", words = true)
             else FaceComplications.plain("тел нет")
@@ -137,11 +133,7 @@ class LinkComplicationService : FactsComplicationService() {
             LeadershipLog.Leader.NOBODY          -> "Телефона нет, часы базал не ведут"
             LeadershipLog.Leader.PHONE           -> "Ведёт телефон"
         }
-        val pumpState = when {
-            facts.heldPump == null -> "помпа к часам не привязана"
-            facts.pumpReachable    -> "помпа отвечает"
-            else                   -> "помпа не отвечает"
-        }
+        val pumpState = facts.pumpWords()
         return ShortTextComplicationData.Builder(FaceComplications.plain(pump), FaceComplications.plain("$lead; $pumpState"))
             .setTitle(who)
             .setTapAction(FaceComplications.openLog(this))
