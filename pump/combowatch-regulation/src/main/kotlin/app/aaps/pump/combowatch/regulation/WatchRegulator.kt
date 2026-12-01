@@ -169,6 +169,10 @@ class WatchRegulator {
      * the target over the sensitivity, carbohydrates still on board over the ratio, less the
      * insulin on board - on the watch's own numbers. Nothing is guessed: without the phone's
      * snapshot or without a fresh reading there is no advice, and the owner is told why.
+     *
+     * The ratio, the sensitivity and the target are those of the hour the meal is eaten in, from the
+     * phone's schedule for the day (01.12.2026; see [Coefficients.forMeal]); from a phone that sends
+     * no schedule, the last run's, as before.
      */
     class BolusAdvice(
         val carbsG: Int,
@@ -204,26 +208,26 @@ class WatchRegulator {
         val trend = fresh ?: GlucoseTrend(snapshot.targetMgdl, now, 0.0, 0.0, 0.0, known = false, fallPerHour = null)
         fun basalAt(epochMs: Long): Double = inputs.pumpBasalUph.getOrNull(inputs.hourOfDay(epochMs)) ?: 0.0
         // Only insulin and carbohydrates on board are read off this forecast; neither depends on the coefficients.
-        // The dose itself is still worked out with the last run's ratio, as before.
         val forecast = runCatching { WatchForecast(snapshot, trend, inputs.delivery, ::basalAt, now, Coefficients.at(snapshot, now, inputs.hourOfDay)) }.getOrNull()
             ?: return none("прогноз не построился")
         val iob = forecast.iobNowU()
         val cob = forecast.cobNowG
-        val carbsU = carbsG / snapshot.carbRatioGPerU
-        // The correction by the sensitivity the phone's wizard uses (its food ISF) when the snapshot carries it.
-        val correctionIsf = snapshot.foodSensitivityMgdlPerU ?: snapshot.sensitivityMgdlPerU
-        val correctionU = if (fresh != null) (fresh.mgdl - snapshot.targetMgdl) / correctionIsf else 0.0
-        val cobU = cob / snapshot.carbRatioGPerU
+        // The ratio, the sensitivity and the target of the hour the meal is eaten in, as the phone's wizard takes them.
+        val meal = Coefficients.forMeal(snapshot, now, inputs.hourOfDay)
+        val carbsU = carbsG / meal.carbRatioGPerU
+        val correctionIsf = meal.sensitivityMgdlPerU
+        val correctionU = if (fresh != null) (fresh.mgdl - meal.targetMgdl) / correctionIsf else 0.0
+        val cobU = cob / meal.carbRatioGPerU
         val raw = carbsU + correctionU + cobU - iob
         val wanted = floor(raw * 10.0 + 1e-9).toInt().coerceAtLeast(0)
         val limited = wanted > maxTenthsIU
         val tenths = minOf(wanted, maxTenthsIU)
         fun u(value: Double) = String.format(java.util.Locale.getDefault(), "%.1f", value)
-        val lines = mutableListOf("Углеводы $carbsG г ÷ ${u(snapshot.carbRatioGPerU)} г/ЕД = ${u(carbsU)} ЕД")
+        val lines = mutableListOf("Углеводы $carbsG г ÷ ${u(meal.carbRatioGPerU)} г/ЕД = ${u(carbsU)} ЕД")
         // The owner said insulin works worse today: the ratio above is already the strengthened one.
         if (inputs.resistanceFactor > 1.0 + 1e-9) lines += "Режим «инсулин работает хуже» +${((inputs.resistanceFactor - 1.0) * 100).roundToInt()} %: коэффициенты усилены"
         lines += if (fresh != null)
-            "Сахар ${fresh.mgdl.roundToInt()}, цель ${snapshot.targetMgdl.roundToInt()}, ISF${if (snapshot.foodSensitivityMgdlPerU != null) " еды" else ""} ${correctionIsf.roundToInt()}: ${if (correctionU >= 0) "+" else "−"}${u(abs(correctionU))} ЕД"
+            "Сахар ${fresh.mgdl.roundToInt()}, цель ${meal.targetMgdl.roundToInt()}, ISF${if (meal.fromSchedule || snapshot.foodSensitivityMgdlPerU != null) " еды" else ""} ${correctionIsf.roundToInt()}: ${if (correctionU >= 0) "+" else "−"}${u(abs(correctionU))} ЕД"
         else "Сахар неизвестен (показаний за ${BOLUS_MAX_READING_AGE_MINUTES.toInt()} мин нет): поправка к цели не считалась"
         if (cob >= 1.0) lines += "Углеводы в работе ${cob.roundToInt()} г: +${u(cobU)} ЕД"
         lines += "Активный инсулин ${u(iob)} ЕД: ${if (iob >= 0) "−" else "+"}${u(abs(iob))} ЕД"

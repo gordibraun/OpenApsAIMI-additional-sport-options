@@ -31,6 +31,20 @@ class Coefficients(
         fun ofRun(snapshot: RegulationSnapshot) =
             Coefficients(snapshot.sensitivityMgdlPerU, snapshot.carbRatioGPerU, snapshot.targetMgdl, fromSchedule = false)
 
+        /**
+         * For a meal dose worked out on the watch: the numbers of the hour the meal is eaten in, whatever the age
+         * of the phone's last run - what the phone's own wizard would take at that hour (owner's word, 01.12.2026:
+         * «должны давать нормально, сколько надо»). The phone left behind in the evening, breakfast entered on the
+         * watch: 30 g by the evening's 7.8 g/U are 3.8 U, by the morning's 6.3 they are 4.8.
+         * Without a schedule: the last run's ratio and target, and the sensitivity its wizard corrects by - as before.
+         */
+        fun forMeal(snapshot: RegulationSnapshot, nowEpochMs: Long, hourOfDay: (Long) -> Int): Coefficients {
+            val schedule = snapshot.schedule?.takeIf { it.isWellFormed }
+                ?: return Coefficients(snapshot.foodSensitivityMgdlPerU ?: snapshot.sensitivityMgdlPerU, snapshot.carbRatioGPerU, snapshot.targetMgdl, fromSchedule = false)
+            val hour = hourOfDay(nowEpochMs).coerceIn(0, RegulationSnapshot.DaySchedule.HOURS - 1)
+            return Coefficients(schedule.sensitivityMgdlPerU[hour], schedule.carbRatioGPerU[hour], schedule.targetMgdl[hour], fromSchedule = true)
+        }
+
         /** @param hourOfDay the hour of the pump's day at a moment; the schedule is indexed by it */
         fun at(snapshot: RegulationSnapshot, nowEpochMs: Long, hourOfDay: (Long) -> Int): Coefficients {
             val schedule = snapshot.schedule?.takeIf { it.isWellFormed }
