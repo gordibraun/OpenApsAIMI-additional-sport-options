@@ -631,8 +631,55 @@ data class RegulationSnapshot(
      * The rules on trial on the phone - which are on, and what they did lately - so that the watch shows the
      * same and, for the early warning, buzzes when the owner has asked for that. Null from a phone that has none.
      */
-    val trials: Trials? = null
+    val trials: Trials? = null,
+    /**
+     * The coefficients for every hour of the day, for when the phone has been away for hours and the numbers
+     * of its last run above no longer describe the hour; see [DaySchedule]. Null from a phone that sends none -
+     * the watch's forecast then ends four hours after [madeAtEpochMs], as it did before 01.12.2026.
+     */
+    val schedule: DaySchedule? = null
 ) {
+
+    /**
+     * What the phone would work with at each hour of the day: 24 values each, the hour of the pump's day as the
+     * index. The sensitivity is the phone's average decision sensitivity (what its wizard corrects by), shaped by
+     * the profile's hours; the carbohydrate ratio is the one the phone would dose by at that hour, the meal
+     * teacher's lessons included; the target is the profile's.
+     *
+     * The numbers of one loop run serve the hours right after it. 30.11.2026 the phone was away for fourteen
+     * hours: after four of them the watch had no forecast left, added no insulin, showed no insulin on board,
+     * and in the morning glucose went from 141 to 254 with the watch able only to stop basal.
+     */
+    data class DaySchedule(val sensitivityMgdlPerU: List<Double>, val carbRatioGPerU: List<Double>, val targetMgdl: List<Double>) {
+
+        /** Every hour has its three numbers, and each is one a dose can be worked out from. */
+        val isWellFormed: Boolean
+            get() = sensitivityMgdlPerU.size == HOURS && carbRatioGPerU.size == HOURS && targetMgdl.size == HOURS &&
+                sensitivityMgdlPerU.all { it.isFinite() && it in SENSITIVITY_RANGE } &&
+                carbRatioGPerU.all { it.isFinite() && it in CARB_RATIO_RANGE } &&
+                targetMgdl.all { it.isFinite() && it in TARGET_RANGE }
+
+        fun toJson(): JSONObject = JSONObject()
+            .put("sensitivity", JSONArray().apply { sensitivityMgdlPerU.forEach { put(it) } })
+            .put("carbRatio", JSONArray().apply { carbRatioGPerU.forEach { put(it) } })
+            .put("target", JSONArray().apply { targetMgdl.forEach { put(it) } })
+
+        companion object {
+
+            const val HOURS = 24
+
+            /** Outside these a number is a mistake somewhere, not a coefficient: mg/dL per unit, grams per unit, mg/dL. */
+            val SENSITIVITY_RANGE = 10.0..500.0
+            val CARB_RATIO_RANGE = 2.0..60.0
+            val TARGET_RANGE = 70.0..200.0
+
+            /** Null for anything that is not a whole, sane schedule: half of one is not used. */
+            fun fromJson(json: JSONObject): DaySchedule? = runCatching {
+                fun doubles(name: String) = json.getJSONArray(name).let { array -> List(array.length()) { array.getDouble(it) } }
+                DaySchedule(doubles("sensitivity"), doubles("carbRatio"), doubles("target"))
+            }.getOrNull()?.takeIf { it.isWellFormed }
+        }
+    }
 
     /**
      * Rules on trial (15.11.2026): the cap on the first microbolus of an unconfirmed rise, and the early warning
@@ -684,7 +731,7 @@ data class RegulationSnapshot(
     val isWellFormed: Boolean
         get() = listOf(targetMgdl, hypoThresholdMgdl, sensitivityMgdlPerU, carbRatioGPerU, cobG, iobU).all { it.isFinite() } &&
             insulinActivity.all { it.isFinite() } && insulinRemaining.all { it.isFinite() } &&
-            (assumedTbr?.rateUph?.isFinite() ?: true)
+            (assumedTbr?.rateUph?.isFinite() ?: true) && (schedule?.isWellFormed ?: true)
 
     fun toJson(): JSONObject = JSONObject()
         .put("madeAt", madeAtEpochMs)
@@ -708,6 +755,7 @@ data class RegulationSnapshot(
             if (cancelledActivityStarts.isNotEmpty()) put("cancelledActivities", JSONArray().apply { cancelledActivityStarts.forEach { put(it) } })
             lastCarbsAtEpochMs?.let { put("lastCarbsAt", it) }
             trials?.let { put("trials", it.toJson()) }
+            schedule?.let { put("schedule", it.toJson()) }
         }
 
     companion object {
@@ -735,7 +783,9 @@ data class RegulationSnapshot(
             activities = json.optJSONArray("activities")?.let { array -> List(array.length()) { ActivityWindow.fromJson(array.getJSONObject(it)) } } ?: emptyList(),
             cancelledActivityStarts = json.optJSONArray("cancelledActivities")?.let { array -> List(array.length()) { array.getLong(it) } } ?: emptyList(),
             lastCarbsAtEpochMs = if (json.has("lastCarbsAt")) json.optLong("lastCarbsAt").takeIf { it > 0L } else null,
-            trials = json.optJSONObject("trials")?.let { runCatching { Trials.fromJson(it) }.getOrNull() }
+            trials = json.optJSONObject("trials")?.let { runCatching { Trials.fromJson(it) }.getOrNull() },
+            // Whatever is wrong with this part, the snapshot itself must still be read: it is the standing permission.
+            schedule = json.optJSONObject("schedule")?.let { DaySchedule.fromJson(it) }
         )
     }
 }

@@ -29,6 +29,13 @@ import kotlin.math.roundToInt
  * sensor - the time of day, its meal modes, the last hour - and lets a rise count for more when
  * it is confident. The watch has none of that and takes the cautious end of that scale: a rise
  * counts for what the sensor shows of it and no more.
+ *
+ * Since 01.12.2026 the forecast does not end four hours after the phone's last run. Nothing in it
+ * needs the phone once that run's insulin has acted: the insulin since is in the watch's own record
+ * of the pump, with the curve the phone sent, and the carbohydrates are the ones entered on the
+ * watch. What the run cannot give for an hour it was not made in are the sensitivity, the
+ * carbohydrate ratio and the target - those come as [coefficients], from the phone's schedule for
+ * the day (see [Coefficients]).
  */
 internal class WatchForecast(
     private val snapshot: RegulationSnapshot,
@@ -36,7 +43,9 @@ internal class WatchForecast(
     private val delivery: DeliveryLog,
     /** What the pump delivers at 100 % at a given moment, U/h. */
     private val pumpBasalUphAt: (Long) -> Double,
-    private val nowEpochMs: Long
+    private val nowEpochMs: Long,
+    /** The sensitivity, carbohydrate ratio and target to forecast with; the last run's own unless the caller knows better. */
+    private val coefficients: Coefficients = Coefficients.ofRun(snapshot)
 ) {
 
     private val insulin = SampledInsulin(snapshot.insulinRemaining)
@@ -65,24 +74,30 @@ internal class WatchForecast(
         // Boluses the snapshot was made too early to know about. A bolus from the minutes just
         // before it may be counted twice, because the pump's clock and the phone's differ by up
         // to a couple of minutes; counting it twice errs toward less basal, missing it would not.
+        // The curve is asked for as far as it reaches and no further: what lies beyond the phone's
+        // eight hours of it has all acted, so a dose older than four hours still has its tail
+        // counted, and one older than the curve nothing.
         for (bolus in delivery.boluses) {
             if (bolus.atEpochMs <= snapshot.madeAtEpochMs - CLOCK_TOLERANCE_MS || bolus.atEpochMs > nowEpochMs) continue
             val stepsAgo = ((nowEpochMs - bolus.atEpochMs) / 300_000.0).roundToInt().coerceAtLeast(0)
-            if (stepsAgo + STEPS > reach) continue
-            add(action.effectsPer5Minutes(bolus.units, 0.0, 0, stepsAgo + STEPS), stepsAgo)
+            if (stepsAgo >= reach) continue
+            add(action.effectsPer5Minutes(bolus.units, 0.0, 0, minOf(stepsAgo + STEPS, reach)), stepsAgo)
         }
 
         // Basal since the snapshot, five minutes at a time: what was delivered against what the
-        // snapshot assumed would be.
+        // snapshot assumed would be. After a night without the phone the snapshot is many hours
+        // old; the slices older than the curve reaches have all acted and are passed over.
         var sliceStart = snapshot.madeAtEpochMs
+        val oldestThatMatters = nowEpochMs - reach * 300_000L
+        if (sliceStart < oldestThatMatters) sliceStart += ((oldestThatMatters - sliceStart + 299_999L) / 300_000L) * 300_000L
         while (sliceStart < nowEpochMs) {
             val sliceEnd = minOf(sliceStart + 300_000L, nowEpochMs)
             val middle = (sliceStart + sliceEnd) / 2
             val differenceUph = deliveredRateUphAt(middle) - assumedRateUphAt(middle)
             val minutes = ((sliceEnd - sliceStart) / 60_000.0).roundToInt()
             val stepsAgo = ((nowEpochMs - sliceStart) / 300_000.0).roundToInt()
-            if (kotlin.math.abs(differenceUph) > 1e-6 && minutes > 0 && stepsAgo + STEPS <= reach)
-                add(action.effectsPer5Minutes(0.0, differenceUph, minutes, stepsAgo + STEPS), stepsAgo)
+            if (kotlin.math.abs(differenceUph) > 1e-6 && minutes > 0 && stepsAgo < reach)
+                add(action.effectsPer5Minutes(0.0, differenceUph, minutes, minOf(stepsAgo + STEPS, reach)), stepsAgo)
             sliceStart = sliceEnd
         }
 
@@ -125,8 +140,8 @@ internal class WatchForecast(
     private val carbImpact: ForecastCarbImpact? = if (!trend.known) null else ForecastCarbImpact.calculate(
         minDelta = minOf(trend.delta, trend.shortAvgDelta),
         insulinActivity = activityNow,
-        decisionIsf = snapshot.sensitivityMgdlPerU,
-        csf = snapshot.sensitivityMgdlPerU / snapshot.carbRatioGPerU,
+        decisionIsf = coefficients.sensitivityMgdlPerU,
+        csf = coefficients.sensitivityMgdlPerU / coefficients.carbRatioGPerU,
         cobG = cobNowG,
         sensitivityRatio = 1.0,
         remainingCarbsCap = REMAINING_CARBS_CAP_G
@@ -136,9 +151,9 @@ internal class WatchForecast(
     private val activity: ActivityRecord? = ActivityEffect.current(delivery.activities, nowEpochMs)
 
     /** Insulin works better during an activity; the phone multiplies its sensitivity the same way. */
-    private val sensitivity: Double = snapshot.sensitivityMgdlPerU * (activity?.let { ActivityEffect.isfMultiplier(it, nowEpochMs) } ?: 1.0)
+    private val sensitivity: Double = coefficients.sensitivityMgdlPerU * (activity?.let { ActivityEffect.isfMultiplier(it, nowEpochMs) } ?: 1.0)
 
-    private val profile = profileForForecast(snapshot.carbRatioGPerU, sensitivity, snapshot.targetMgdl)
+    private val profile = profileForForecast(coefficients.carbRatioGPerU, sensitivity, coefficients.targetMgdl)
 
     /**
      * Glucose every five minutes for the next four hours if the pump runs at [rateUph] for
@@ -167,11 +182,11 @@ internal class WatchForecast(
             remainingCiPeakMgdlPer5m = carbImpact?.remainingPeakMgdlPer5m ?: 0.0,
             // No confidence in food nobody entered beyond what the sensor shows; see above.
             uamConfidence = 0.0,
-            targetBG = snapshot.targetMgdl,
+            targetBG = coefficients.targetMgdl,
             plannedInsulinAction = action
         ).map { it.roundToInt() }
         // What the activity uses comes off afterwards, as the phone takes it off its predictions.
-        return activity?.let { ActivityEffect.adjust(predicted, it, nowEpochMs, basalNow, snapshot.sensitivityMgdlPerU) } ?: predicted
+        return activity?.let { ActivityEffect.adjust(predicted, it, nowEpochMs, basalNow, coefficients.sensitivityMgdlPerU) } ?: predicted
     }
 
     /**
@@ -201,12 +216,19 @@ internal class WatchForecast(
         /** How far the pump's clock and the phone's are allowed to differ. */
         const val CLOCK_TOLERANCE_MS = 3 * 60_000L
 
-        /** Past this age the snapshot's insulin curve has run out and no longer supports a forecast. */
-        const val MAX_SNAPSHOT_AGE_MS = 4 * 60 * 60_000L
+        /**
+         * Past this age the numbers of the phone's last run no longer describe the hour. Without the phone's
+         * schedule for the day the forecast ends here, as it always did.
+         */
+        const val MAX_SNAPSHOT_AGE_MS = Coefficients.RUN_SERVES_MS
+
+        /** With the schedule the forecast goes on for as long as the watch may act on the snapshot at all: a day. */
+        const val MAX_SCHEDULE_AGE_MS = 24 * 60 * 60_000L
 
         fun usable(snapshot: RegulationSnapshot, nowEpochMs: Long): Boolean =
             nowEpochMs >= snapshot.madeAtEpochMs - CLOCK_TOLERANCE_MS &&
-                nowEpochMs - snapshot.madeAtEpochMs <= MAX_SNAPSHOT_AGE_MS &&
+                (nowEpochMs - snapshot.madeAtEpochMs <= MAX_SNAPSHOT_AGE_MS ||
+                    (snapshot.schedule?.isWellFormed == true && nowEpochMs - snapshot.madeAtEpochMs <= MAX_SCHEDULE_AGE_MS)) &&
                 snapshot.sensitivityMgdlPerU.isFinite() && snapshot.sensitivityMgdlPerU > 0.0 &&
                 snapshot.carbRatioGPerU.isFinite() && snapshot.carbRatioGPerU > 0.0 &&
                 snapshot.insulinActivity.isNotEmpty() && snapshot.insulinActivity.all { it.isFinite() } &&

@@ -28,8 +28,23 @@ data class GlucoseTrend(
      */
     val known: Boolean,
     /** The fall over about the last half hour as mg/dL per hour, positive when falling; null without a reading that old. */
-    val fallPerHour: Double?
+    val fallPerHour: Double?,
+    /**
+     * The change per five minutes as it stood one reading earlier, by the same calculator on the readings
+     * without the newest. Null when there is no reading five minutes back, or it had no neighbour of its own.
+     */
+    val previousDelta: Double? = null
 ) {
+
+    /**
+     * The newest reading is lower than the one before it, and that one was not on its way down: a fall
+     * one reading old. The sensor's own flutter looks exactly like this - one reading 6 or 19 lower, the
+     * next back up - so a basal stop decided on the trend alone waits for the second reading (owner's
+     * word, 01.12.2026). Of 1235 readings in November that stopped basal by their trend, 82 % were followed
+     * by no low at all. False when the reading before is missing: what cannot be checked is taken as a fall.
+     */
+    val fallUnconfirmed: Boolean get() = known && delta < 0.0 && previousDelta != null && previousDelta >= 0.0
+
 
     companion object {
 
@@ -39,6 +54,9 @@ data class GlucoseTrend(
 
         /** A change this large in five minutes is a sensor artefact, not a trend to act on. */
         private const val MAX_BELIEVABLE_DELTA = 40.0
+
+        /** The reading before the newest counts as "the one before" only this close to it; the cycle is five minutes. */
+        private const val MAX_PREVIOUS_MINUTES = 7.5
 
         fun from(readings: List<GlucoseReading>, nowEpochMs: Long): GlucoseTrend? {
             val usable = readings
@@ -61,6 +79,16 @@ data class GlucoseTrend(
                 .filter { minutesBefore(it) in 20.0..40.0 }
                 .minByOrNull { abs(minutesBefore(it) - 30.0) }
 
+            // Which way glucose was going at the reading before this one.
+            val earlier = usable.drop(1)
+            val previousDelta = earlier.firstOrNull()?.takeIf { minutesBefore(it) <= MAX_PREVIOUS_MINUTES }?.let { previous ->
+                val then = DeltaCalculator(QuietLogger).calculateDeltas(
+                    earlier.mapTo(mutableListOf()) { InMemoryGlucoseValue(timestamp = it.atEpochMs, value = it.mgdl) }
+                )
+                val hadNeighbour = earlier.drop(1).any { (previous.atEpochMs - it.atEpochMs) / 60_000.0 in 2.5..17.5 }
+                then.delta.takeIf { hadNeighbour && abs(it) <= MAX_BELIEVABLE_DELTA }
+            }
+
             return GlucoseTrend(
                 mgdl = newest.mgdl,
                 atEpochMs = newest.atEpochMs,
@@ -68,7 +96,8 @@ data class GlucoseTrend(
                 shortAvgDelta = if (hasNeighbour && believable) deltas.shortAvgDelta else 0.0,
                 longAvgDelta = if (believable) deltas.longAvgDelta else 0.0,
                 known = hasNeighbour && believable,
-                fallPerHour = halfHourAgo?.let { (it.mgdl - newest.mgdl) * 60.0 / minutesBefore(it) }
+                fallPerHour = halfHourAgo?.let { (it.mgdl - newest.mgdl) * 60.0 / minutesBefore(it) },
+                previousDelta = previousDelta
             )
         }
     }

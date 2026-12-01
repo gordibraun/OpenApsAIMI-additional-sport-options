@@ -32,7 +32,8 @@ internal class Fixture(val now: Long = 1_800_000_000_000L) {
         bolusUnits: Double = 0.0,
         bolusAgeAtSnapshot: Double = 20.0,
         assumedTbr: RegulationSnapshot.AssumedTbr? = null,
-        validForMinutes: Double = 24 * 60.0
+        validForMinutes: Double = 24 * 60.0,
+        schedule: RegulationSnapshot.DaySchedule? = null
     ): RegulationSnapshot {
         val madeAt = minutesAgo(ageMinutes)
         return RegulationSnapshot(
@@ -47,20 +48,26 @@ internal class Fixture(val now: Long = 1_800_000_000_000L) {
             iobU = bolusUnits * remaining(bolusAgeAtSnapshot),
             insulinActivity = List(48) { bolusUnits * activityPerMinute(bolusAgeAtSnapshot + it * 5.0) },
             insulinRemaining = CURVE,
-            assumedTbr = assumedTbr
+            assumedTbr = assumedTbr,
+            schedule = schedule
         )
     }
 
-    fun inputs() = WatchRegulator.Inputs(
+    /** The phone's coefficients for every hour: the same around the clock unless a test says which hours differ. */
+    fun day(
+        sensitivity: (Int) -> Double = { 50.0 }, carbRatio: (Int) -> Double = { 10.0 }, target: (Int) -> Double = { 117.0 }
+    ) = RegulationSnapshot.DaySchedule(List(24) { sensitivity(it) }, List(24) { carbRatio(it) }, List(24) { target(it) })
+
+    fun inputs(hour: Int = 12) = WatchRegulator.Inputs(
         nowEpochMs = now,
         readings = readings,
         snapshot = snapshot,
         pumpBasalUph = basal,
         delivery = DeliveryLog(tbrs, boluses, activities = activities),
-        hourOfDay = { 12 }
+        hourOfDay = { hour }
     )
 
-    fun decide() = WatchRegulator().decide(inputs())
+    fun decide(hour: Int = 12) = WatchRegulator().decide(inputs(hour))
 
     companion object {
 

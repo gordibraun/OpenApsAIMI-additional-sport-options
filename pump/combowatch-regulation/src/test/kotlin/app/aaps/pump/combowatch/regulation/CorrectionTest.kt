@@ -104,7 +104,9 @@ class CorrectionTest {
 
     /** Lunch an hour ago and a walk entered half an hour ago, now in its tail - the middle of 23.11 and of 28.11. */
     private fun afterLunchWalk(bg: Double, per5: Double) = Fixture().apply {
-        glucose(bg, per5)
+        // Half an hour of readings: a rise of 14 per reading carried further back would start from a low, and a rise
+        // out of a low is another story (see LongAloneTest).
+        glucose(bg, per5, count = 6)
         snapshot = snapshot(cob = 15.0)
     }
 

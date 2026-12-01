@@ -114,6 +114,96 @@ class RegulationSnapshotBuilderTest : TestBaseWithProfile() {
             )
         )
 
+    // ---- the coefficients for every hour of the day (01.12.2026) ------------------------------------------------------
+
+    private fun hourOf(epochMs: Long) = java.util.Calendar.getInstance().apply { timeInMillis = epochMs }.get(java.util.Calendar.HOUR_OF_DAY)
+
+    /** A profile as the owner's: sensitivity the same around the clock, the ratio stronger in the morning, the target lower at night. */
+    private fun profileByHour(sensitivity: (Int) -> Double = { 108.0 }) {
+        doAnswer { sensitivity(it.getArgument<Int>(0) / 3600) }.whenever(pumpProfile).getIsfMgdlTimeFromMidnight(any())
+        doAnswer { if (it.getArgument<Int>(0) / 3600 in 6..10) 9.0 else 10.3 }.whenever(pumpProfile).getIcTimeFromMidnight(any())
+        doAnswer { if (it.getArgument<Int>(0) / 3600 < 7) 108.0 else 117.0 }.whenever(pumpProfile).getTargetLowMgdlTimeFromMidnight(any())
+        doAnswer { if (it.getArgument<Int>(0) / 3600 < 7) 108.0 else 117.0 }.whenever(pumpProfile).getTargetHighMgdlTimeFromMidnight(any())
+    }
+
+    private fun algorithm(averageSensitivity: Double?, teacherAt: (Int) -> Double? = { null }): app.aaps.core.interfaces.aps.APS {
+        val aps = mock<app.aaps.core.interfaces.aps.APS>()
+        whenever(aps.getAverageIsfMgdl(any(), any())).thenReturn(averageSensitivity)
+        whenever(aps.supportsDynamicIc()).thenReturn(true)
+        doAnswer { teacherAt(hourOf(it.getArgument<Long>(0))) }.whenever(aps).getIc(any<Long>(), any())
+        whenever(activePlugin.activeAPS).thenReturn(aps)
+        return aps
+    }
+
+    @Test
+    fun `the snapshot carries the coefficients for every hour of the day`() {
+        // 30.11.2026: fourteen hours without the phone, and from the fifth the watch had only the evening run's numbers.
+        profileByHour()
+        algorithm(averageSensitivity = 52.0, teacherAt = { hour -> if (hour in 6..10) 6.3 else null })
+
+        val snapshot = builder.current(pump, nowEpochMs = runAt + 5_000)!!
+        val day = snapshot.schedule!!
+
+        assertThat(day.isWellFormed).isTrue()
+        // The sensitivity is what the phone's wizard corrects by; the profile's is the same in every hour, so it is too.
+        assertThat(day.sensitivityMgdlPerU.toSet()).containsExactly(52.0)
+        assertThat(snapshot.foodSensitivityMgdlPerU).isEqualTo(52.0)
+        // The ratio is the meal teacher's where it has a lesson and the profile's where it has none.
+        assertThat(day.carbRatioGPerU[8]).isEqualTo(6.3)
+        assertThat(day.carbRatioGPerU[3]).isEqualTo(10.3)
+        assertThat(day.carbRatioGPerU[20]).isEqualTo(10.3)
+        // The target is the profile's.
+        assertThat(day.targetMgdl[3]).isEqualTo(108.0)
+        assertThat(day.targetMgdl[12]).isEqualTo(117.0)
+        // The run's own numbers are untouched beside it.
+        assertThat(snapshot.sensitivityMgdlPerU).isEqualTo(48.0)
+        assertThat(snapshot.carbRatioGPerU).isEqualTo(9.0)
+        // And it survives the trip through the lease message.
+        assertThat(RegulationSnapshot.fromJson(snapshot.toJson()).schedule).isEqualTo(day)
+    }
+
+    @Test
+    fun `the sensitivity keeps the wizard's level and follows the profile's hours in proportion`() {
+        // A profile twice as sensitive in the small hours.
+        profileByHour(sensitivity = { hour -> if (hour < 6) 216.0 else 108.0 })
+        algorithm(averageSensitivity = 52.0)
+
+        val day = builder.current(pump, nowEpochMs = runAt + 5_000)!!.schedule!!
+
+        assertThat(day.sensitivityMgdlPerU[hourOf(runAt)]).isWithin(1e-9).of(52.0)
+        assertThat(day.sensitivityMgdlPerU[2] / day.sensitivityMgdlPerU[12]).isWithin(1e-9).of(2.0)
+    }
+
+    @Test
+    fun `without an average the run's own sensitivity is the level, and without a teacher the profile's ratio stands`() {
+        profileByHour()
+        algorithm(averageSensitivity = null)
+
+        val day = builder.current(pump, nowEpochMs = runAt + 5_000)!!.schedule!!
+
+        assertThat(day.sensitivityMgdlPerU.toSet()).containsExactly(48.0)
+        assertThat(day.carbRatioGPerU[8]).isEqualTo(9.0)
+        assertThat(day.carbRatioGPerU[14]).isEqualTo(10.3)
+    }
+
+    @Test
+    fun `a profile that gives no numbers gives no schedule, and the snapshot goes without one`() {
+        // The profile of this test answers nothing: the watch then forecasts for four hours, as before.
+        val bare = builder.current(pump, nowEpochMs = runAt + 5_000)!!
+        assertThat(bare.schedule).isNull()
+        assertThat(bare.sensitivityMgdlPerU).isEqualTo(48.0)
+    }
+
+    @Test
+    fun `a ratio that is no ratio in one hour leaves the watch without a schedule rather than with half of one`() {
+        profileByHour()
+        doAnswer { if (it.getArgument<Int>(0) / 3600 == 15) 0.0 else 10.3 }.whenever(pumpProfile).getIcTimeFromMidnight(any())
+        algorithm(averageSensitivity = 52.0)
+        val snapshot = builder.current(pump, nowEpochMs = runAt + 5_000)!!
+        assertThat(snapshot.schedule).isNull()
+        assertThat(snapshot.isWellFormed).isTrue()
+    }
+
     @Test
     fun `the snapshot carries the loop run's own numbers`() {
         val snapshot = builder.current(pump, nowEpochMs = runAt + 5_000)!!

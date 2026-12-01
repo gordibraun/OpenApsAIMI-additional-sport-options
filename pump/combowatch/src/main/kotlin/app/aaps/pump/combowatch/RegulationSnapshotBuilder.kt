@@ -9,6 +9,7 @@ import app.aaps.core.interfaces.iob.IobCobCalculator
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.plugin.ActivePlugin
+import app.aaps.core.interfaces.profile.Profile
 import app.aaps.core.interfaces.pump.PumpSync
 import app.aaps.core.objects.activity.ActivityPlanCalculator
 import app.aaps.core.objects.trials.TrialRules
@@ -177,6 +178,10 @@ class RegulationSnapshotBuilder @Inject constructor(
             state.profile?.let { profile -> RegulationSnapshot.AssumedTbr(tbr.convertedToAbsolute(madeAt, profile), tbr.end) }
         }
 
+        // What the phone's wizard corrects by: the watch's meal calculation uses it, and the schedule below takes it as its level.
+        val averageSensitivity = runCatching { activePlugin.get().activeAPS.getAverageIsfMgdl(madeAt, "combowatch") }.getOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val schedule = scheduleForTheDay(state.profile, averageSensitivity ?: sensitivity, madeAt)
+
         return RegulationSnapshot(
             madeAtEpochMs = madeAt,
             pumpSerial = pumpSerial,
@@ -196,9 +201,52 @@ class RegulationSnapshotBuilder @Inject constructor(
             carbsRequiredG = request.carbsReq.coerceAtLeast(0),
             carbsRequiredWithinMin = request.carbsReqWithin.takeIf { request.carbsReq > 0 && it > 0 },
             // What the phone's wizard corrects by, so that the watch's meal calculation matches it.
-            foodSensitivityMgdlPerU = runCatching { activePlugin.get().activeAPS.getAverageIsfMgdl(madeAt, "combowatch") }.getOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            foodSensitivityMgdlPerU = averageSensitivity,
+            schedule = schedule
         ).takeIf { it.isWellFormed }
-            ?.also { aapsLogger.debug(LTag.PUMP, "combowatch: snapshot of the loop run at $madeAt: IOB ${it.iobU}, COB ${it.cobG}, ISF ${it.sensitivityMgdlPerU}") }
+            ?.also {
+                aapsLogger.debug(
+                    LTag.PUMP,
+                    "combowatch: snapshot of the loop run at $madeAt: IOB ${it.iobU}, COB ${it.cobG}, ISF ${it.sensitivityMgdlPerU}; " +
+                        (it.schedule?.let { day -> "schedule for the day: " + describe(day) } ?: "no schedule for the day (profile not read)")
+                )
+            }
+    }
+
+    /**
+     * The coefficients for each hour of the day, for a watch left alone for longer than this run's own numbers
+     * describe (see [RegulationSnapshot.DaySchedule]). The sensitivity keeps the level the phone's wizard
+     * corrects by and follows the profile's hours in proportion; the carbohydrate ratio is the one the phone
+     * itself would dose by at that hour - the meal teacher's where it has a lesson, the profile's otherwise;
+     * the target is the profile's. Null when the profile cannot be read or a number comes out that is none:
+     * the watch then forecasts for four hours, as before.
+     */
+    private fun scheduleForTheDay(profile: Profile?, sensitivityLevelMgdlPerU: Double, madeAt: Long): RegulationSnapshot.DaySchedule? = runCatching {
+        profile ?: return null
+        val calendar = java.util.Calendar.getInstance().apply { timeInMillis = madeAt }
+        val secondsNow = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 3600 + calendar.get(java.util.Calendar.MINUTE) * 60
+        val profileSensitivityNow = profile.getIsfMgdlTimeFromMidnight(secondsNow).takeIf { it.isFinite() && it > 0.0 } ?: return null
+        val aps = runCatching { activePlugin.get().activeAPS }.getOrNull()
+        val sensitivities = ArrayList<Double>(24)
+        val carbRatios = ArrayList<Double>(24)
+        val targets = ArrayList<Double>(24)
+        for (hour in 0 until RegulationSnapshot.DaySchedule.HOURS) {
+            // The middle of the hour, on the day of the run: the profile and the teacher both go by the time of day.
+            val seconds = hour * 3600 + 1800
+            val at = (calendar.clone() as java.util.Calendar).apply {
+                set(java.util.Calendar.HOUR_OF_DAY, hour); set(java.util.Calendar.MINUTE, 30); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            sensitivities += sensitivityLevelMgdlPerU * profile.getIsfMgdlTimeFromMidnight(seconds) / profileSensitivityNow
+            carbRatios += runCatching { aps?.takeIf { it.supportsDynamicIc() }?.getIc(at, profile) }.getOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                ?: profile.getIcTimeFromMidnight(seconds)
+            targets += (profile.getTargetLowMgdlTimeFromMidnight(seconds) + profile.getTargetHighMgdlTimeFromMidnight(seconds)) / 2.0
+        }
+        RegulationSnapshot.DaySchedule(sensitivities, carbRatios, targets).takeIf { it.isWellFormed }
+    }.onFailure { aapsLogger.debug(LTag.PUMP, "combowatch: no schedule for the day in the snapshot: ${it.message}") }.getOrNull()
+
+    private fun describe(day: RegulationSnapshot.DaySchedule): String {
+        fun range(values: List<Double>) = String.format(java.util.Locale.US, "%.1f-%.1f", values.min(), values.max())
+        return "ISF ${range(day.sensitivityMgdlPerU)}, CR ${range(day.carbRatioGPerU)}, target ${range(day.targetMgdl)}"
     }
 
     companion object {

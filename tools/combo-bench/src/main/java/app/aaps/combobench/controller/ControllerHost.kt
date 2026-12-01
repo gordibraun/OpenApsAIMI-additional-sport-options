@@ -258,6 +258,31 @@ internal class ControllerHost private constructor(context: Context) {
         if (supply == PumpAlerts.Supply.BATTERY) PUMP_BATTERY_NOTIFICATION_ID else PUMP_RESERVOIR_NOTIFICATION_ID
 
     /**
+     * The watch's own battery while the phone is away: said on the wrist at 25 and at 15 per cent, with what it
+     * means for the pump; see [app.aaps.pump.combowatch.protocol.WatchBattery]. Looked at wherever the pump's
+     * own battery is.
+     */
+    private fun lookAtWatchBattery() = synchronized(pumpAlertLock) {
+        val battery = context.getSystemService(BatteryManager::class.java)
+        val now = System.currentTimeMillis()
+        val told = runCatching { if (files.exists(WATCH_BATTERY_FILE)) files.read(WATCH_BATTERY_FILE).optInt("told", 0) else 0 }.getOrDefault(0)
+        val step = app.aaps.pump.combowatch.protocol.WatchBattery.step(
+            percent = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+            charging = battery?.isCharging == true,
+            phoneSilentMs = phoneLastHeardEpochMs.takeIf { it > 0L }?.let { now - it },
+            told = told
+        )
+        step.notice?.let { notice ->
+            journalLine(now, "WATCH_BATTERY", notice.full)
+            notifyPump(WATCH_BATTERY_NOTIFICATION_ID, notice)
+        }
+        if (step.told != told) {
+            if (step.told == app.aaps.pump.combowatch.protocol.WatchBattery.TOLD_NOTHING) cancelPumpNotice(WATCH_BATTERY_NOTIFICATION_ID)
+            files.write(WATCH_BATTERY_FILE, JSONObject().put("told", step.told).put("at", now))
+        }
+    }
+
+    /**
      * A command failed on a screen of the pump: an error, with which the pump has stopped delivering (E2 on
      * 28.11.2026 was a line in a log and a cross on the face), or a warning the driver cannot put away. Said at
      * once, at any hour, and again for as long as commands keep failing on it: see [PumpAlerts.repeatAfterMs].
@@ -344,10 +369,12 @@ internal class ControllerHost private constructor(context: Context) {
      */
     fun rehearsePumpAlert(what: String): String {
         if (what == "CLEAR") {
-            listOf(PUMP_SCREEN_NOTIFICATION_ID, PUMP_BATTERY_NOTIFICATION_ID, PUMP_RESERVOIR_NOTIFICATION_ID).forEach { cancelPumpNotice(it) }
+            listOf(PUMP_SCREEN_NOTIFICATION_ID, PUMP_BATTERY_NOTIFICATION_ID, PUMP_RESERVOIR_NOTIFICATION_ID, WATCH_BATTERY_NOTIFICATION_ID).forEach { cancelPumpNotice(it) }
             return "cleared"
         }
         val (id, notice) = when (what) {
+            "WATCH_25"      -> WATCH_BATTERY_NOTIFICATION_ID to app.aaps.pump.combowatch.protocol.WatchBattery.low(25)
+            "WATCH_15"      -> WATCH_BATTERY_NOTIFICATION_ID to app.aaps.pump.combowatch.protocol.WatchBattery.veryLow(15)
             "BATTERY_LOW"   -> PUMP_BATTERY_NOTIFICATION_ID to PumpAlerts.batteryLow()
             "BATTERY_EMPTY" -> PUMP_BATTERY_NOTIFICATION_ID to PumpAlerts.batteryEmpty()
             "RESERVOIR"     -> PUMP_RESERVOIR_NOTIFICATION_ID to PumpAlerts.reservoirLow(18)
@@ -1347,6 +1374,7 @@ internal class ControllerHost private constructor(context: Context) {
     fun regulate(rehearsal: Boolean = false): JSONObject? = synchronized(pumpTurn) {
         val entry = runner.onReading(rehearsal)
         if (!rehearsal) runCatching { lookAtPumpSupplies() }
+        if (!rehearsal) runCatching { lookAtWatchBattery() }
         if (rehearsal && entry != null) files.write(REHEARSAL_FILE, entry)
         if (!rehearsal && entry != null) refreshFace()
         entry
@@ -1574,6 +1602,7 @@ internal class ControllerHost private constructor(context: Context) {
         toPhone(ComboWatchProtocol.PATH_HEARTBEAT, heartbeat.toJson())
         // A reminder of a low battery or cartridge falls due between readings of the pump as well.
         runCatching { lookAtPumpSupplies() }
+        runCatching { lookAtWatchBattery() }
         refreshFace()
     }
 
@@ -1929,6 +1958,8 @@ internal class ControllerHost private constructor(context: Context) {
         private const val PUMP_SCREEN_NOTIFICATION_ID = 48
         private const val PUMP_BATTERY_NOTIFICATION_ID = 49
         private const val PUMP_RESERVOIR_NOTIFICATION_ID = 50
+        private const val WATCH_BATTERY_NOTIFICATION_ID = 51
+        private const val WATCH_BATTERY_FILE = "watch-battery.json"
         private const val INSULIN_CHANNEL = "combo-insulin-check"
         private const val INSULIN_NOTIFICATION_ID = 43
 

@@ -118,6 +118,10 @@ internal class AutonomyRunner(
             .put("forecastEnd", decision.forecastEndMgdl ?: JSONObject.NULL)
             .put("snapshotAgeMin", snapshot?.let { (now - it.madeAtEpochMs) / 60_000L } ?: JSONObject.NULL)
             .put("carbsHintG", decision.carbsHintG ?: JSONObject.NULL)
+        // Which sensitivity and target the decision was made with: the phone's last run's, or its schedule's for this hour.
+        snapshot?.let { app.aaps.pump.combowatch.regulation.Coefficients.at(it, now, hourOfDay) }?.let { k ->
+            entry.put("fromSchedule", k.fromSchedule).put("sensitivity", k.sensitivityMgdlPerU).put("target", k.targetMgdl)
+        }
         store.resistance()?.let { entry.put("resistancePercent", it.extraPercent) }
         if (rehearsal) {
             entry.put("standing", (standing as? AutonomyPolicy.Standing.NotAlone)?.reason ?: "alone")
@@ -302,7 +306,11 @@ internal class AutonomyRunner(
         val snapshot = store.snapshot()?.let { s ->
             if (factor > 1.0) s.copy(
                 sensitivityMgdlPerU = s.sensitivityMgdlPerU / factor, carbRatioGPerU = s.carbRatioGPerU / factor,
-                foodSensitivityMgdlPerU = s.foodSensitivityMgdlPerU?.let { it / factor }
+                foodSensitivityMgdlPerU = s.foodSensitivityMgdlPerU?.let { it / factor },
+                // The hours after the last run are worked out from the schedule: it is strengthened the same way.
+                schedule = s.schedule?.let { day ->
+                    day.copy(sensitivityMgdlPerU = day.sensitivityMgdlPerU.map { it / factor }, carbRatioGPerU = day.carbRatioGPerU.map { it / factor })
+                }
             ) else s
         }
         return WatchRegulator.Inputs(

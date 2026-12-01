@@ -36,6 +36,14 @@ import kotlin.math.roundToInt
  * In two things it is deliberately not the phone. Under 80 it gives no basal at all, where the
  * phone gives half back once glucose stops falling. And it does not follow every small change of
  * the answer: each command is a connection to the pump, so small steps wait for the renewal.
+ *
+ * Since 01.12.2026 it goes on like this for as long as it may act at all, not for four hours. The
+ * night of 30.11 the phone was away for fourteen: from the fifth hour the watch had no forecast,
+ * added nothing, stopped basal thirteen times - six of them on one flutter of the sensor each -
+ * and gave 61 % of the basal; in the morning glucose went from 141 to 254. Now the forecast runs on
+ * the watch's own record of the pump with the phone's coefficients for the hour ([Coefficients]),
+ * and above 100 a fall stops basal by its trend alone only once two readings in a row show it
+ * ([GlucoseTrend.fallUnconfirmed]).
  */
 class WatchRegulator {
 
@@ -104,6 +112,9 @@ class WatchRegulator {
 
         /** The forecast runs above the target, but the owner gave a dose himself within the half hour: the watch adds nothing to it. */
         AFTER_OWNERS_BOLUS,
+
+        /** The forecast runs above the target, but glucose was under 80 within the hour: the watch adds nothing to a rise out of a low. */
+        AFTER_LOW,
 
         /** Nothing calls for less basal than the profile. */
         ALL_CLEAR
@@ -192,7 +203,9 @@ class WatchRegulator {
         val fresh = GlucoseTrend.from(inputs.readings, now)?.takeIf { (now - it.atEpochMs) / 60_000.0 <= BOLUS_MAX_READING_AGE_MINUTES }
         val trend = fresh ?: GlucoseTrend(snapshot.targetMgdl, now, 0.0, 0.0, 0.0, known = false, fallPerHour = null)
         fun basalAt(epochMs: Long): Double = inputs.pumpBasalUph.getOrNull(inputs.hourOfDay(epochMs)) ?: 0.0
-        val forecast = runCatching { WatchForecast(snapshot, trend, inputs.delivery, ::basalAt, now) }.getOrNull()
+        // Only insulin and carbohydrates on board are read off this forecast; neither depends on the coefficients.
+        // The dose itself is still worked out with the last run's ratio, as before.
+        val forecast = runCatching { WatchForecast(snapshot, trend, inputs.delivery, ::basalAt, now, Coefficients.at(snapshot, now, inputs.hourOfDay)) }.getOrNull()
             ?: return none("прогноз не построился")
         val iob = forecast.iobNowU()
         val cob = forecast.cobNowG
@@ -240,7 +253,7 @@ class WatchRegulator {
         if (snapshot != null) {
             fun basalAt(epochMs: Long): Double = inputs.pumpBasalUph.getOrNull(inputs.hourOfDay(epochMs)) ?: 0.0
             val trend = fresh ?: GlucoseTrend(snapshot.targetMgdl, now, 0.0, 0.0, 0.0, known = false, fallPerHour = null)
-            val forecast = runCatching { WatchForecast(snapshot, trend, inputs.delivery, ::basalAt, now) }.getOrNull()
+            val forecast = runCatching { WatchForecast(snapshot, trend, inputs.delivery, ::basalAt, now, Coefficients.at(snapshot, now, inputs.hourOfDay)) }.getOrNull()
             if (forecast != null) {
                 iob = forecast.iobNowU()
                 cob = forecast.cobNowG
@@ -273,10 +286,35 @@ class WatchRegulator {
 
         val snapshot = inputs.snapshot
         val bg = trend.mgdl
-        val goal = snapshot?.targetMgdl?.takeIf { it.isFinite() && it in 70.0..200.0 } ?: DEFAULT_GOAL_MGDL
+        // The last run's own numbers for the hours right after it, the schedule's for this hour of the day later.
+        val coefficients = snapshot?.let { Coefficients.at(it, now, inputs.hourOfDay) }
+        val goal = coefficients?.targetMgdl?.takeIf { it.isFinite() && it in 70.0..200.0 } ?: DEFAULT_GOAL_MGDL
         val floorMgdl = max(FLOOR_MGDL, snapshot?.hypoThresholdMgdl?.takeIf { it.isFinite() && it <= goal } ?: 0.0)
-        val fastFall = trend.known && trend.delta < 0 &&
-            (min(trend.delta, trend.shortAvgDelta) <= -FAST_FALL_PER_5_MIN || (trend.fallPerHour ?: 0.0) >= FAST_FALL_PER_HOUR)
+        // Above the low band one reading down after one that was not going down is not yet a fall to stop
+        // basal for by its trend: the two projections below wait for the next reading. The forecast still
+        // sees the reading as it is, and from 100 down nothing waits.
+        val oneReadingDown = bg > CONFIRM_FALL_ABOVE_MGDL && trend.fallUnconfirmed
+        // From 160 up, far from any low, a fall is carried forward at the pace both of the last two readings show,
+        // not at the pace of the steeper one: 01.12.2026 08:55, 175 after 194 after 197 - down by 3, then by 19 -
+        // stopped basal for half an hour while glucose was on its way to 254. Over November this costs no warning
+        // of a real low (35 of 36 still stopped for beforehand, an hour ahead at the median, as without it).
+        val previousDelta = trend.previousDelta
+        val confirmedPace = if (bg >= CONFIRMED_PACE_FROM_MGDL && trend.known && trend.delta < 0.0 && previousDelta != null && previousDelta < 0.0)
+            max(trend.delta, previousDelta) else null
+        val trendDelta = when {
+            oneReadingDown        -> 0.0
+            confirmedPace != null -> confirmedPace
+            else                  -> trend.delta
+        }
+        val trendShortDelta = when {
+            oneReadingDown        -> 0.0
+            confirmedPace != null -> confirmedPace
+            else                  -> trend.shortAvgDelta
+        }
+        val fastFall = !oneReadingDown && trend.known && trend.delta < 0 && (
+            if (confirmedPace != null) confirmedPace <= -FAST_FALL_PER_5_MIN
+            else min(trend.delta, trend.shortAvgDelta) <= -FAST_FALL_PER_5_MIN || (trend.fallPerHour ?: 0.0) >= FAST_FALL_PER_HOUR
+            )
 
         // A walk is set aside while glucose is already high and still rising (owner's word, 29.11.2026; see
         // WalkWhenHigh): neither the forecast, nor the basal cap, nor the hold on corrections counts it then.
@@ -288,7 +326,11 @@ class WatchRegulator {
 
         val forecast = snapshot
             ?.takeIf { WatchForecast.usable(it, now) }
-            ?.let { runCatching { WatchForecast(it, trend, delivery, ::basalAt, now) }.getOrNull() }
+            ?.let { runCatching { WatchForecast(it, trend, delivery, ::basalAt, now, checkNotNull(coefficients)) }.getOrNull() }
+        // Insulin on board for the phone's first-stage guard: the last run's figure while that run is the
+        // present, the forecast's own once it is hours old.
+        val iobForGuard = if (coefficients?.fromSchedule == true) forecast?.let { runCatching { it.iobNowU() }.getOrNull() } ?: 0.0
+        else snapshot?.iobU ?: 0.0
         val atProfile = forecast?.let { runCatching { it.series(basalNow) }.getOrNull() }
         val forecastMin = atProfile?.minOrNull()
         val forecastEnd = atProfile?.lastOrNull()
@@ -308,7 +350,7 @@ class WatchRegulator {
         if (bg < LOW_BAND_STOP_MGDL)
             caps += Cap(0.0, Rule.LOW_LEVEL, "$glucoseText: ниже ${n(LOW_BAND_STOP_MGDL)} — базал остановлен")
         else {
-            val guard = firstStageGuard(inputs, trend, basalNow, step, goal, forecastEnd, forecast?.cobNowG ?: 0.0)
+            val guard = firstStageGuard(inputs, trend, basalNow, step, goal, forecastEnd, forecast?.cobNowG ?: 0.0, iobForGuard, coefficients?.sensitivityMgdlPerU ?: 0.0)
             if (guard != null) {
                 val fraction = (guard.rateUph / basalNow).coerceIn(0.0, 1.0)
                 if (fraction < 1.0 - 1e-6)
@@ -332,11 +374,11 @@ class WatchRegulator {
         // ---- falling fast towards the target: the phone's own half-hour projection ----
         if (fastFall) {
             val reaches = GuardedBasalSelector.select(
-                maximumRate = basalNow, basalStep = step, bg = bg, delta = trend.delta, shortDelta = trend.shortAvgDelta,
+                maximumRate = basalNow, basalStep = step, bg = bg, delta = trendDelta, shortDelta = trendShortDelta,
                 target = goal, durationMinutes = PROJECTION_MINUTES
             ) { alwaysAbove(goal) }
             if (reaches.rate == 0.0) {
-                val projected = bg + min(0.0, min(trend.delta, trend.shortAvgDelta)) * PROJECTION_MINUTES / 5.0
+                val projected = bg + min(0.0, min(trendDelta, trendShortDelta)) * PROJECTION_MINUTES / 5.0
                 caps += Cap(0.0, Rule.FAST_FALL, "$glucoseText: за $PROJECTION_MINUTES мин опустится до ${n(projected)}, цель ${n(goal)} — базал остановлен")
             }
         }
@@ -346,7 +388,7 @@ class WatchRegulator {
         // go lower still - otherwise nothing could ever be given back while it climbs out.
         val mustStayAbove = if (bg > floorMgdl) floorMgdl else bg - BELOW_FLOOR_MARGIN_MGDL
         val choice = GuardedBasalSelector.select(
-            maximumRate = basalNow, basalStep = step, bg = bg, delta = trend.delta, shortDelta = trend.shortAvgDelta,
+            maximumRate = basalNow, basalStep = step, bg = bg, delta = trendDelta, shortDelta = trendShortDelta,
             target = mustStayAbove, durationMinutes = PROJECTION_MINUTES
         ) { rate -> if (forecast == null) alwaysAbove(mustStayAbove) else runCatching { forecast.series(rate) }.getOrDefault(emptyList()) }
         val floorFraction = (choice.rate / basalNow).coerceIn(0.0, 1.0)
@@ -356,7 +398,7 @@ class WatchRegulator {
             else {
                 val zeroBasal = forecast?.let { runCatching { it.series(0.0) }.getOrNull() }
                 if (choice.reason == "risk remains without basal" && zeroBasal != null)
-                    carbsHint = carbsFor(zeroBasal, floorMgdl, checkNotNull(snapshot))
+                    carbsHint = carbsFor(zeroBasal, floorMgdl, checkNotNull(coefficients))
                 Cap(
                     floorFraction, Rule.FORECAST_LOW,
                     "$glucoseText: прогноз опускается до ${forecastMin ?: "?"}, ниже ${n(mustStayAbove)} — базал ${percentOf(floorFraction)} %"
@@ -411,7 +453,7 @@ class WatchRegulator {
         var smbTenths = 0
         var insulinReq: Double? = null
         fun u1(value: Double) = String.format(java.util.Locale.US, "%.1f", value)
-        if (wanted == null && snapshot != null && forecast != null && atProfile != null && trend.known) {
+        if (wanted == null && snapshot != null && coefficients != null && forecast != null && atProfile != null && trend.known) {
             val iob = runCatching { forecast.iobNowU() }.getOrDefault(0.0)
             val cob = forecast.cobNowG
             val mealContext = cob >= MEAL_COB_MIN_G ||
@@ -423,7 +465,7 @@ class WatchRegulator {
             // The owner's resistance factor widens the caps; the coefficients it scales are already in the snapshot.
             val f = inputs.resistanceFactor.coerceIn(1.0, MAX_RESISTANCE_FACTOR)
             val caps = resistantCaps(f)
-            val req = min((minPred - goal) / snapshot.sensitivityMgdlPerU, caps.maxIobU - iob)
+            val req = min((minPred - goal) / coefficients.sensitivityMgdlPerU, caps.maxIobU - iob)
             // Not while glucose is falling: the watch's forecast does not carry a fall forward the
             // way the phone's deviations do, so a glide towards the target would read as "above
             // target" and get insulin on top of it. Not for less than a third of a unit either -
@@ -440,7 +482,17 @@ class WatchRegulator {
             // was falling by 22 in five minutes and he ate 12 g to stop at 74. The phone already holds back so.
             val ownersBolusAgoMs = inputs.delivery.ownersLastBolusAt(now)?.let { now - it }
             val wouldCorrect = req >= MIN_CORRECTION_U && highEnough && !falling && !fastFall && !activityNow
-            if (wouldCorrect && ownersBolusAgoMs != null && ownersBolusAgoMs < AFTER_OWNERS_BOLUS_MS) {
+            // An hour after a low the watch adds nothing either (01.12.2026). What was eaten against the low counts
+            // here as a meal under way, and its rise as food to be dosed: the night of 30.11, replayed with the
+            // forecast that no longer ends, the watch would have raised basal at 100 and rising twenty minutes after
+            // 67 and 9 g of glucose. The phone, too, gives no micro-dose under 140 on a rise out of a low. With
+            // the forecast now running for the whole of a night alone, this is where it must not add.
+            val lowAgoMs = inputs.readings.filter { it.mgdl < LOW_BAND_STOP_MGDL && it.atEpochMs <= now }.maxOfOrNull { it.atEpochMs }?.let { now - it }
+            if (wouldCorrect && lowAgoMs != null && lowAgoMs < AFTER_LOW_MS) {
+                rule = Rule.AFTER_LOW
+                text = "$glucoseText: прогноз $minPred (после ${peakSteps * 5} мин), цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
+                    "но ${lowAgoMs / 60_000L} мин назад сахар был ниже ${n(LOW_BAND_STOP_MGDL)}: после низкого часы ничего не добавляют ${AFTER_LOW_MS / 60_000L} мин"
+            } else if (wouldCorrect && ownersBolusAgoMs != null && ownersBolusAgoMs < AFTER_OWNERS_BOLUS_MS) {
                 rule = Rule.AFTER_OWNERS_BOLUS
                 text = "$glucoseText: прогноз $minPred (после ${peakSteps * 5} мин), цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
                     "но ваша доза была ${ownersBolusAgoMs / 60_000L} мин назад: часы ничего не добавляют ${AFTER_OWNERS_BOLUS_MS / 60_000L} мин после неё"
@@ -562,13 +614,16 @@ class WatchRegulator {
         val iobNowU = forecast?.let { runCatching { it.iobNowU() }.getOrNull()?.takeIf { iob -> iob.isFinite() } }
         // The face's grams by the phone's own rule, with the phone's pressure buffer from what this
         // watch knows: its boluses of the last half hour, insulin on board, the night without a meal.
-        val carbsLikePhone = snapshot?.let { s ->
+        val carbsLikePhone = if (snapshot == null || coefficients == null) null else {
+            // Carbohydrates at work, for "a night without a meal": the last run's figure while it is the present,
+            // what the forecast has left of them once the run is hours old.
+            val cobG = if (coefficients.fromSchedule) forecast?.cobNowG ?: 0.0 else snapshot.cobG
             CarbsNeeded.likeThePhone(
-                asRunning ?: atProfile ?: emptyList(), s.targetMgdl, s.sensitivityMgdlPerU, s.carbRatioGPerU,
+                asRunning ?: atProfile ?: emptyList(), coefficients.targetMgdl, coefficients.sensitivityMgdlPerU, coefficients.carbRatioGPerU,
                 bufferMgdl = CarbsNeeded.pressureBufferMgdl(
                     recentSmb30U = inputs.delivery.boluses.filter { it.atEpochMs in (now - 30 * 60_000L)..now }.sumOf { it.units },
                     iobU = iobNowU ?: 0.0,
-                    nightNoMeal = inputs.hourOfDay(now) in 0..5 && s.cobG <= 0.0,
+                    nightNoMeal = inputs.hourOfDay(now) in 0..5 && cobG <= 0.0,
                 ),
             )
         }
@@ -584,7 +639,8 @@ class WatchRegulator {
 
     /** The phone's first-stage basal guard, run on the watch's own glucose. */
     private fun firstStageGuard(
-        inputs: Inputs, trend: GlucoseTrend, basalNow: Double, step: Double, goal: Double, forecastEnd: Int?, cobG: Double
+        inputs: Inputs, trend: GlucoseTrend, basalNow: Double, step: Double, goal: Double, forecastEnd: Int?, cobG: Double,
+        iobU: Double, sensitivityMgdlPerU: Double
     ) = synchronized(BasalHistoryUtils) {
         BasalHistoryUtils.historyProvider = BasalHistoryUtils.FetcherProvider(
             fetcher = { from ->
@@ -602,9 +658,9 @@ class WatchRegulator {
                         mgdl = trend.mgdl, delta5 = trend.delta, shortAvgDelta = trend.shortAvgDelta,
                         longAvgDelta = trend.longAvgDelta, epochMillis = trend.atEpochMs
                     ),
-                    iobU = inputs.snapshot?.iobU ?: 0.0,
+                    iobU = iobU,
                     cobG = cobG,
-                    profile = LoopProfile(targetMgdl = goal, isfMgdlPerU = inputs.snapshot?.sensitivityMgdlPerU ?: 0.0, basalProfileUph = basalNow),
+                    profile = LoopProfile(targetMgdl = goal, isfMgdlPerU = sensitivityMgdlPerU, basalProfileUph = basalNow),
                     // Nothing above the pump's own profile: the planner's small boosts are cut off here.
                     pump = PumpCaps(basalStep = step, bolusStep = 0.1, minDurationMin = RESUME_MINUTES, maxBasal = basalNow, maxSmb = 0.0),
                     modes = ModeState(),
@@ -620,12 +676,12 @@ class WatchRegulator {
     }
 
     /** Grams that would lift the lowest point of the no-basal forecast to the floor; null if that is not soon or not much. */
-    private fun carbsFor(zeroBasal: List<Int>, floorMgdl: Double, snapshot: RegulationSnapshot): Int? {
+    private fun carbsFor(zeroBasal: List<Int>, floorMgdl: Double, coefficients: Coefficients): Int? {
         val soon = zeroBasal.take(CARBS_HINT_WITHIN_STEPS + 1)
         val lowest = soon.minOrNull() ?: return null
         val missing = floorMgdl - lowest
         if (missing < CARBS_HINT_MIN_MGDL) return null
-        val mgdlPerGram = snapshot.sensitivityMgdlPerU / snapshot.carbRatioGPerU
+        val mgdlPerGram = coefficients.sensitivityMgdlPerU / coefficients.carbRatioGPerU
         if (!mgdlPerGram.isFinite() || mgdlPerGram <= 0.0) return null
         return (ceil(missing / mgdlPerGram / 5.0) * 5.0).toInt().coerceIn(5, CARBS_HINT_MAX_G)
     }
@@ -660,6 +716,15 @@ class WatchRegulator {
 
         /** Once under the floor, how much further down the forecast may still go before basal is held back. */
         const val BELOW_FLOOR_MARGIN_MGDL = 5.0
+
+        /**
+         * Above this a fall stops basal by its trend only when the reading before was falling too. It is the top
+         * of the low band: from here down a single reading still acts at once, as it always did.
+         */
+        const val CONFIRM_FALL_ABOVE_MGDL = 100.0
+
+        /** From here up a fall is projected at the gentler of the last two five-minute changes; see where it is used. */
+        const val CONFIRMED_PACE_FROM_MGDL = 160.0
 
         /** Used only if the phone never said what the target is. */
         const val DEFAULT_GOAL_MGDL = 100.0
@@ -742,6 +807,9 @@ class WatchRegulator {
 
         /** After a dose the owner gave himself the watch adds nothing of its own for this long. */
         const val AFTER_OWNERS_BOLUS_MS = 30 * 60_000L
+
+        /** After a reading under 80 the watch adds nothing of its own for this long: a rise out of a low is not dosed. */
+        const val AFTER_LOW_MS = 60 * 60_000L
 
         /** Carbohydrates entered this long ago, or this much still on board, mean a meal is under way. */
         const val MEAL_CONTEXT_MS = 3 * 60 * 60_000L

@@ -39,6 +39,34 @@ class GlucoseTrendTest {
         assertThat(trend.mgdl).isEqualTo(110.0)
     }
 
+    @Test fun `how glucose was moving one reading earlier is kept beside how it moves now`() {
+        val falling = GlucoseTrend.from(List(9) { at(it * 5.0, 100.0 + 5.0 * it) }, now)!!
+        assertThat(falling.previousDelta!!).isWithin(0.01).of(-5.0)
+        assertThat(falling.fallUnconfirmed).isFalse()
+
+        // 133 after 140 after 131: down by seven now, up by nine the reading before.
+        val flutter = GlucoseTrend.from(listOf(at(0.0, 133.0), at(5.0, 140.0), at(10.0, 131.0), at(15.0, 131.0)), now)!!
+        assertThat(flutter.delta).isWithin(0.01).of(-7.0)
+        assertThat(flutter.previousDelta!!).isWithin(0.01).of(9.0)
+        assertThat(flutter.fallUnconfirmed).isTrue()
+
+        // Level and then down is a single reading down as well.
+        assertThat(GlucoseTrend.from(listOf(at(0.0, 126.0), at(5.0, 132.0), at(10.0, 132.0), at(15.0, 132.0)), now)!!.fallUnconfirmed).isTrue()
+        // Going up is no fall at all.
+        assertThat(GlucoseTrend.from(listOf(at(0.0, 140.0), at(5.0, 133.0), at(10.0, 131.0)), now)!!.fallUnconfirmed).isFalse()
+    }
+
+    @Test fun `a reading before that is missing, or stands alone, says nothing about the fall`() {
+        val gap = GlucoseTrend.from(listOf(at(0.0, 133.0), at(10.0, 147.0), at(15.0, 147.0)), now)!!
+        assertThat(gap.previousDelta).isNull()
+        assertThat(gap.fallUnconfirmed).isFalse()
+
+        // The reading before is there, but nothing before it to say which way it was going.
+        val alone = GlucoseTrend.from(listOf(at(0.0, 133.0), at(5.0, 140.0)), now)!!
+        assertThat(alone.previousDelta).isNull()
+        assertThat(alone.fallUnconfirmed).isFalse()
+    }
+
     @Test fun `with the previous reading too long ago the direction is unknown`() {
         val trend = GlucoseTrend.from(listOf(at(0.0, 110.0), at(25.0, 150.0)), now)!!
         assertThat(trend.known).isFalse()
