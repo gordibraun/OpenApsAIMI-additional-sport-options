@@ -28,8 +28,8 @@ android {
         create("manual") {
             dimension = "device"
             applicationIdSuffix = ".manual"
-            versionCode = 80
-            versionName = "0.80-meal-by-hour"
+            versionCode = 81
+            versionName = "0.81-insulin-had-time"
             buildConfigField("boolean", "MANUAL_TARGET", "true")
         }
     }

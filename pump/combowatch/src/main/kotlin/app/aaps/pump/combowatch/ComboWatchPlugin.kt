@@ -150,8 +150,13 @@ class ComboWatchPlugin @Inject constructor(
     private val tbrOrder by lazy {
         val kept = runCatching { context.getSharedPreferences(TBR_ORDER_PREFS, Context.MODE_PRIVATE) }.getOrNull()
         TbrEventOrder(
-            load = { kept?.takeIf { it.contains(TBR_ORDER_SEQ) }?.let { it.getLong(TBR_ORDER_SEQ, 0L) to it.getLong(TBR_ORDER_AT, 0L) } },
-            save = { seq, at -> kept?.edit()?.putLong(TBR_ORDER_SEQ, seq)?.putLong(TBR_ORDER_AT, at)?.apply() }
+            load = {
+                // The list of starts; from a build that kept only the newest one, that one.
+                kept?.getString(TBR_ORDER_STARTS, null)?.let { TbrEventOrder.fromText(it) }
+                    ?: kept?.takeIf { it.contains(TBR_ORDER_SEQ) }?.let { listOf(it.getLong(TBR_ORDER_SEQ, 0L) to it.getLong(TBR_ORDER_AT, 0L)) }
+                    ?: emptyList()
+            },
+            save = { starts -> kept?.edit()?.putString(TBR_ORDER_STARTS, TbrEventOrder.toText(starts))?.apply() }
         )
     }
 
@@ -1288,5 +1293,6 @@ class ComboWatchPlugin @Inject constructor(
         private const val TBR_ORDER_PREFS = "combowatch_tbr_order"
         private const val TBR_ORDER_SEQ = "newestStartSeq"
         private const val TBR_ORDER_AT = "newestStartAtEpochMs"
+        private const val TBR_ORDER_STARTS = "starts"
     }
 }

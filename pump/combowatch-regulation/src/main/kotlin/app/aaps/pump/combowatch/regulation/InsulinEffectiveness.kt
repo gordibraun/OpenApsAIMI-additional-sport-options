@@ -67,7 +67,11 @@ object InsulinEffectiveness {
             val step = (age / 300_000.0).roundToInt()
             made.seriesMgdl.getOrNull(step)?.let { predicted -> bg - predicted }
         }.sorted()
-        val bolusesU = delivery.boluses.filter { it.atEpochMs in (nowEpochMs - WINDOW_MS)..nowEpochMs }.sumOf { it.units }
+        // Only insulin that has had time to act is held against the sugar (owner's word, 02.12.2026). 01.12.2026 17:35:
+        // «инсулин действует хуже» at 185, with "2.4 U given in two hours" - of which 0.5 U was fourteen minutes
+        // old and 1.6 U nine, the loop's own micro-doses on a rise nobody had entered food for. An hour later
+        // glucose was at 91. Insulin given minutes ago cannot have failed yet, whoever gave it.
+        val bolusesU = delivery.boluses.filter { it.atEpochMs in (nowEpochMs - WINDOW_MS)..(nowEpochMs - ACTED_AFTER_MS) }.sumOf { it.units }
         if (residuals.size < MIN_COMPARISONS || bg < MIN_BG_MGDL || bolusesU < MIN_BOLUS_U) return Verdict.none(bg)
         // The lower median: with an even count the smaller of the two middle values, the conservative one.
         val residual = residuals[(residuals.size - 1) / 2]
@@ -80,7 +84,7 @@ object InsulinEffectiveness {
         val u = String.format(java.util.Locale.US, "%.1f", bolusesU)
         val text = (if (level == Level.STRONG) "Инсулин почти не действует: " else "Инсулин действует хуже, чем ожидалось: ") +
             "сахар $bg" + (if (trend.known) " (${if (trend.delta >= 0) "+" else "−"}${kotlin.math.abs(trend.delta).roundToInt()} за 5 мин)" else "") +
-            ", за 2 ч подано $u ЕД болюсами, прогноз обещал около ${bg - residual} — по факту на $residual выше."
+            ", от ${ACTED_AFTER_MS / 60_000L} мин до ${WINDOW_MS / 3_600_000L} ч назад подано $u ЕД болюсами, прогноз обещал около ${bg - residual} — по факту на $residual выше."
         return Verdict(level, bg, residual, residuals.size, bolusesU, text)
     }
 
@@ -98,6 +102,9 @@ object InsulinEffectiveness {
     /** Without boluses in the window a high glucose is an unannounced meal or basal, not insulin failing. */
     const val WINDOW_MS = 2 * 60 * 60_000L
     const val MIN_BOLUS_U = 1.0
+
+    /** A bolus counts as "given, and the sugar still high" only once it is this old: before that it has hardly begun to act. */
+    const val ACTED_AFTER_MS = 45 * 60_000L
 
     /** For this long after a dose the owner gave himself nothing is said: it has not acted yet. */
     const val AFTER_OWNERS_BOLUS_MS = 60 * 60_000L

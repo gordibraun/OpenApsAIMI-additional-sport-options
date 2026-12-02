@@ -80,6 +80,39 @@ class InsulinEffectivenessTest {
         assertThat(verdict(246.0, -3.0, forecasts, listOf(BolusRecord(f.minutesAgo(60.0), 4.0))).level).isEqualTo(Level.STRONG)
     }
 
+    // ---- insulin that has not had time to act (02.12.2026) --------------------------------------------------------
+
+    @Test fun `micro-doses given minutes ago are not insulin that failed`() {
+        // 01.12.2026 17:35: 185 and rising by 7; the forecasts of an hour and more ago promised about 120. In two hours
+        // 2.4 U had been given - 0.3 U half an hour ago, 0.5 U fourteen minutes ago and 1.6 U nine minutes ago, all the
+        // loop's own. The watch said insulin was acting worse than expected; an hour later glucose was at 91.
+        val forecasts = listOf(forecast(90.0, 120), forecast(70.0, 121))
+        val fresh = listOf(
+            BolusRecord(f.minutesAgo(30.0), 0.3, smb = true), BolusRecord(f.minutesAgo(14.0), 0.5, smb = true), BolusRecord(f.minutesAgo(9.0), 1.6, smb = true)
+        )
+        val v = verdict(185.0, 7.0, forecasts, fresh)
+        assertThat(v.level).isEqualTo(Level.NONE)
+    }
+
+    @Test fun `the same micro-doses three quarters of an hour and more ago are held against the sugar`() {
+        val forecasts = listOf(forecast(90.0, 120), forecast(70.0, 121))
+        val acted = listOf(BolusRecord(f.minutesAgo(75.0), 0.5, smb = true), BolusRecord(f.minutesAgo(50.0), 1.6, smb = true))
+        val v = verdict(185.0, 7.0, forecasts, acted)
+        assertThat(v.level).isEqualTo(Level.SUSPECT)
+        assertThat(v.bolusesU).isWithin(0.01).of(2.1)
+        assertThat(v.text).contains("от 45 мин до 2 ч назад подано 2.1 ЕД болюсами")
+    }
+
+    @Test fun `only the insulin old enough is counted, and it has to be a unit of it`() {
+        val forecasts = listOf(forecast(90.0, 120), forecast(70.0, 121))
+        // 0.8 U an hour ago and 1.6 U ten minutes ago: less than a unit has had its time.
+        val mixed = listOf(BolusRecord(f.minutesAgo(60.0), 0.8, smb = true), BolusRecord(f.minutesAgo(10.0), 1.6, smb = true))
+        assertThat(verdict(185.0, 7.0, forecasts, mixed).level).isEqualTo(Level.NONE)
+        // One minute short of three quarters of an hour is not yet counted; from then on it is.
+        assertThat(verdict(185.0, 7.0, forecasts, listOf(BolusRecord(f.minutesAgo(44.0), 1.6, smb = true))).level).isEqualTo(Level.NONE)
+        assertThat(verdict(185.0, 7.0, forecasts, listOf(BolusRecord(f.minutesAgo(45.0), 1.6, smb = true))).level).isEqualTo(Level.SUSPECT)
+    }
+
     @Test fun `the loop's own micro-doses do not put the question off`() {
         val forecasts = listOf(forecast(90.0, 130), forecast(70.0, 140))
         val boluses = listOf(BolusRecord(f.minutesAgo(80.0), 2.0), BolusRecord(f.minutesAgo(10.0), 0.3, smb = true), BolusRecord(f.minutesAgo(5.0), 0.2, smb = true))
