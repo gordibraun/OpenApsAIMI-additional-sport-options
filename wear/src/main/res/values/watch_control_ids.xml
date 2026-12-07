@@ -2,6 +2,7 @@
 <resources>
     <item name="watch_control_scroll" type="id" />
     <item name="watch_control_amount" type="id" />
+    <item name="watch_control_recorded" type="id" />
     <item name="watch_control_minus" type="id" />
     <item name="watch_control_plus" type="id" />
     <item name="watch_control_food_type" type="id" />

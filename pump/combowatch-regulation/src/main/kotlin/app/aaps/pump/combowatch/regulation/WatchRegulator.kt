@@ -160,7 +160,14 @@ class WatchRegulator {
         /** The phone's "insulin required" on the watch's forecast, units; null when the rules asked for less basal instead. */
         val insulinReqU: Double? = null,
         /** Within how many minutes [carbsToTargetG] is wanted (the minute of the forecast's lowest point). */
-        val carbsWithinMin: Int? = null
+        val carbsWithinMin: Int? = null,
+        /**
+         * Carbohydrates still being absorbed now, grams, by the watch's forecast model: what the phone's last run
+         * counted, absorbed on, plus what the owner has entered on the watch since. Null without a usable snapshot.
+         * For the face: until 07.12.2026 the watch alone showed no carbohydrates at all, and a meal entered on it
+         * with the phone away left no trace on the screen.
+         */
+        val cobNowG: Double? = null
     )
 
     /**
@@ -638,6 +645,7 @@ class WatchRegulator {
             iobNowU,
             carbsLikePhone?.grams?.takeIf { it > 0 }, smbTenths, insulinReq,
             carbsWithinMin = carbsLikePhone?.takeIf { it.grams > 0 }?.withinMinutes,
+            cobNowG = forecast?.cobNowG?.takeIf { it.isFinite() },
         )
     }
 

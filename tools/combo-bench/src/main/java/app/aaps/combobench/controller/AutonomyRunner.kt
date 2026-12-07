@@ -221,6 +221,7 @@ internal class AutonomyRunner(
                 store.saveFaceForecast(
                     JSONObject().put("at", now).put("byWatch", true).put("series", JSONArray(series))
                         .put("iobU", decision.iobNowU ?: JSONObject.NULL)
+                        .put("cobG", decision.cobNowG ?: JSONObject.NULL)
                         .put("carbsToTargetG", decision.carbsToTargetG ?: JSONObject.NULL)
                         .put("carbsWithinMin", decision.carbsWithinMin ?: JSONObject.NULL)
                 )

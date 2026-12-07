@@ -1687,7 +1687,10 @@ internal class ControllerHost private constructor(context: Context) {
             ?: pump?.takeIf { it.tbrRunning && it.tbrPercentage != null && it.tbrRemainingMinutes != null }
                 ?.let { FaceFacts.Tbr(it.tbrPercentage!!, it.readAtEpochMs + it.tbrRemainingMinutes!! * 60_000L) }
                 ?.takeIf { it.endsAtEpochMs > now }
-        val alone = runner.standing() == AutonomyPolicy.Standing.Alone
+        // Alone, or alone but for the watch's own work with the pump at this moment: the face stays on the watch's
+        // figures through a pump session. 06.12.2026: at every session it fell back to the phone's hours-old ones -
+        // insulin on board read 10.4 U for ten seconds with 4.3 on board, and the carbohydrates came and went.
+        val alone = AutonomyPolicy.standsIn(runner.standing())
         observeLeadership()
         val led = leadership.current()
         // The phone's forecast travels with every lease; the watch's own stands only while it is alone.
@@ -1750,12 +1753,19 @@ internal class ControllerHost private constructor(context: Context) {
         val phoneForIob = phoneSnapshot?.takeIf { FaceFreshness.phoneIobUsable(now, it.madeAtEpochMs) }
         val iobBaseAt = if (useOwn) own?.optLong("at", 0L) ?: 0L else phoneForIob?.madeAtEpochMs ?: 0L
         val unreportedBoluses = outbox.pending().filter { it.type == PumpEvent.Type.BOLUS_INFUSED }.map { it.timestampEpochMs }.toSet()
+        // Each with what is left of it by the phone's insulin curve: minutes old it is all there, hours old - the
+        // phone back after an afternoon away, its first figure still without them - most of it has acted.
+        val insulinCurve = phoneSnapshot?.insulinRemaining.orEmpty()
         val bolusesSinceIobBase = autonomy.delivery().boluses.filter {
             FaceFreshness.bolusMissingFromFigure(it.learnedAtEpochMs, iobBaseAt, byPhone = !useOwn, reportPending = it.atEpochMs in unreportedBoluses)
-        }.sumOf { it.units }
+        }.sumOf { it.units * FaceFreshness.leftOfBolus(now - it.atEpochMs, insulinCurve) }
         val iob = (if (useOwn) own?.optDouble("iobU")?.takeIf { it.isFinite() } else phoneForIob?.iobU)?.let { it + bolusesSinceIobBase }
         val ownCarbsSinceSnapshot = phoneSnapshot?.let { s -> autonomy.carbs().filter { it.atEpochMs > s.madeAtEpochMs }.sumOf { it.grams } } ?: 0
-        val cob = if (useOwn) null else phoneFresh?.cobG?.let { it + ownCarbsSinceSnapshot }
+        // Alone, the watch's own count of them: the forecast's, and what was entered after that forecast.
+        val cob = FaceFreshness.carbsOnBoardG(
+            ownFigure = useOwn, ownCobG = own?.optDouble("cobG"), enteredSinceOwnG = ownCarbsSinceForecast,
+            phoneCobG = phoneFresh?.cobG, enteredSincePhoneG = ownCarbsSinceSnapshot
+        )
         noteFace(now, useOwn, iob, cob, carbsNeeded, bolusesSinceIobBase, iobBaseAt, phoneSnapshot?.madeAtEpochMs)
         return FaceFacts(
             heldPump = held,

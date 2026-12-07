@@ -68,8 +68,8 @@ class AutonomyPolicy(private val nowEpochMs: () -> Long) {
         if (snapshot.pumpSerial != heldPump) return Standing.NotAlone("the phone's snapshot is of another pump")
         if (now >= snapshot.validUntilEpochMs) return Standing.NotAlone("the phone's permission has run out")
         // Nothing is decided on top of a command whose outcome is not known, or in the middle of one.
-        if (awaitingReconciliation) return Standing.NotAlone("an earlier command is not settled")
-        if (busy) return Standing.NotAlone("the pump is in use")
+        if (awaitingReconciliation) return Standing.NotAlone(REASON_NOT_SETTLED)
+        if (busy) return Standing.NotAlone(REASON_PUMP_IN_USE)
         return Standing.Alone
     }
 
@@ -154,6 +154,20 @@ class AutonomyPolicy(private val nowEpochMs: () -> Long) {
     }
 
     companion object {
+
+        const val REASON_NOT_SETTLED = "an earlier command is not settled"
+        const val REASON_PUMP_IN_USE = "the pump is in use"
+
+        /** Passing states inside the watch's own work with the pump, reached only with the phone away. */
+        val AT_WORK_REASONS = setOf(REASON_NOT_SETTLED, REASON_PUMP_IN_USE)
+
+        /**
+         * The phone is away and the watch stands in for it: alone, or alone but for its own work with the pump at
+         * this moment ([AT_WORK_REASONS]). Nothing is decided in those moments, but who leads has not changed, and
+         * what the watch shows of itself must not change with them either.
+         */
+        fun standsIn(standing: Standing): Boolean =
+            standing is Standing.Alone || (standing is Standing.NotAlone && standing.reason in AT_WORK_REASONS)
 
         /**
          * How long the phone has to have been silent before the watch counts itself alone. The

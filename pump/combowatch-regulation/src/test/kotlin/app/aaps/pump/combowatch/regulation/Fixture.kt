@@ -14,6 +14,9 @@ internal class Fixture(val now: Long = 1_800_000_000_000L) {
     var boluses: List<BolusRecord> = emptyList()
     var activities: List<ActivityRecord> = emptyList()
 
+    /** Carbohydrates the owner entered on the watch. */
+    var carbs: List<CarbsRecord> = emptyList()
+
     fun minutesAgo(minutes: Double): Long = now - (minutes * 60_000).toLong()
 
     /** Readings every five minutes ending now at [last], having changed by [per5] each step. */
@@ -63,7 +66,7 @@ internal class Fixture(val now: Long = 1_800_000_000_000L) {
         readings = readings,
         snapshot = snapshot,
         pumpBasalUph = basal,
-        delivery = DeliveryLog(tbrs, boluses, activities = activities),
+        delivery = DeliveryLog(tbrs, boluses, carbs, activities = activities),
         hourOfDay = { hour }
     )
 

@@ -74,7 +74,7 @@ class LeadershipLog(
         is AutonomyPolicy.Standing.NotAlone -> when (standing.reason) {
             in PHONE_REASONS     -> Leader.PHONE
             // Passing states inside the watch's own work: not a change of who leads.
-            in TRANSIENT_REASONS -> null
+            in AutonomyPolicy.AT_WORK_REASONS -> null
             else                 -> Leader.NOBODY
         }
     }
@@ -122,6 +122,5 @@ class LeadershipLog(
 
         private const val MAX_ENTRIES = 200
         private val PHONE_REASONS = setOf("the phone is in charge", "the phone took control back")
-        private val TRANSIENT_REASONS = setOf("an earlier command is not settled", "the pump is in use")
     }
 }

@@ -7,6 +7,7 @@ import app.aaps.pump.combowatch.protocol.ControlLease
 import app.aaps.pump.combowatch.protocol.RegulationSnapshot
 import app.aaps.pump.combowatch.protocol.TbrKind
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -86,6 +87,18 @@ class AutonomyPolicyTest {
     @Test fun `nothing is decided over an unsettled command or a running one`() {
         assertInstanceOf(Standing.NotAlone::class.java, standing(awaiting = true))
         assertInstanceOf(Standing.NotAlone::class.java, standing(busy = true))
+    }
+
+    @Test fun `the watch stands in for the phone through its own work with the pump, and only then`() {
+        // 06.12.2026: at every pump session the face took the watch for not alone and showed the phone's hours-old figures.
+        assertTrue(AutonomyPolicy.standsIn(standing()))
+        assertTrue(AutonomyPolicy.standsIn(standing(busy = true)))
+        assertTrue(AutonomyPolicy.standsIn(standing(awaiting = true)))
+        // The phone in charge, the phone having taken the pump back, nothing to act on: nobody stands in.
+        assertFalse(AutonomyPolicy.standsIn(standing(lease = lease(expiredAgoMs = -60_000), busy = true)))
+        assertFalse(AutonomyPolicy.standsIn(standing(heardAgoMs = 3 * 60_000L, awaiting = true)))
+        assertFalse(AutonomyPolicy.standsIn(standing(lease = lease(controllerIsWatch = false))))
+        assertFalse(AutonomyPolicy.standsIn(standing(snapshot = null, busy = true)))
     }
 
     @Test fun `the watch's own command is a temporary basal for the pump it holds, and passes the gate`() {

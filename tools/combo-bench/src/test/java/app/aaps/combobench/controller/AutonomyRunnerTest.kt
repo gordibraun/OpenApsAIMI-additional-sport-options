@@ -100,6 +100,21 @@ class AutonomyRunnerTest {
         for (step in 8 downTo 0) store.addReading(GlucoseReading(now - minutes(step * 5), last - per5 * step))
     }
 
+    // ---- what the face draws while the watch is alone -------------------------------------------------------------
+
+    @Test fun carbohydratesEnteredOnTheWatchAreInWhatTheFaceDrawsWhileItIsAlone() {
+        // 06.12.2026 14:56-17:13: six meals entered on the watch with the phone away, and no carbohydrates on the face.
+        phoneLeft()
+        store.setMode(AutonomyPolicy.Mode.ACTIVE)
+        store.addCarbs(app.aaps.pump.combowatch.regulation.CarbsRecord(now - minutes(2), 12))
+        glucose(125.0, 0.0)
+        assertNotNull(runner.onReading())
+        val face = store.faceForecast()!!
+        assertEquals(now, face.getLong("at"))
+        assertTrue("carbs on board ${face.optDouble("cobG")}", face.getDouble("cobG") > 10.0 && face.getDouble("cobG") <= 12.0)
+        assertTrue(face.getDouble("iobU").isFinite())
+    }
+
     // ---- the watch's own micro-dose and a bolus on the pump it had not counted (29.11.2026) ----------------------
 
     @Test fun aMicroDoseOfTheWatchsOwnIsRecordedAsTheLoopsAndNotAsTheOwners() {

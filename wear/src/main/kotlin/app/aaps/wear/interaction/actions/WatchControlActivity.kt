@@ -78,6 +78,13 @@ class WatchControlActivity : DaggerActivity() {
     private var formClosed = false
     private var compactForm = false
 
+    // The entry has been kept: said large, in the form's place, before the form closes. The status line under the
+    // buttons lies below the edge of the round screen - «Записано: 12 г» stood there unseen (07.12.2026).
+    private var recordedBlock: LinearLayout? = null
+    private var recordedHead: TextView? = null
+    private var recordedNote: TextView? = null
+    private var recorded = false
+
     /** When the phone was last asked from this form; see [WatchUiState.phoneAnsweredSince]. */
     private var phoneAskedAtMs = 0L
 
@@ -156,6 +163,21 @@ class WatchControlActivity : DaggerActivity() {
             addView(enterMore, LinearLayout.LayoutParams(-1, dp(34)).apply { topMargin = dp(8); marginStart = dp(20); marginEnd = dp(20) })
         }
         root.addView(pendingBlock, LinearLayout.LayoutParams(-1, -2))
+        recordedHead = TextView(this).apply {
+            id = R.id.watch_control_recorded
+            gravity = Gravity.CENTER; setTextColor(0xFF78DCA0.toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            maxLines = 2
+            setAutoSizeTextTypeUniformWithConfiguration(15, 24, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        recordedNote = TextView(this).apply { textSize = 13f; gravity = Gravity.CENTER; setTextColor(Color.LTGRAY) }
+        recordedBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            // The middle of the round screen, where a line is at its widest.
+            addView(recordedHead, LinearLayout.LayoutParams(-1, dp(64)).apply { topMargin = dp(if (compact) 40 else 20) })
+            addView(recordedNote, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+        root.addView(recordedBlock, LinearLayout.LayoutParams(-1, -2))
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(body, LinearLayout.LayoutParams(-1, -2))
         // Heard for as long as the form lives, not only while it is in front: the dose is confirmed on another screen.
@@ -305,8 +327,8 @@ class WatchControlActivity : DaggerActivity() {
                             ComboRelay.PERMISSION_RELAY
                         )
                     }
-                    showStatus("Записано: $amount г")
-                    handler.postDelayed({ finish() }, 1_500)
+                    showRecorded("Записано: $amount г", (if (foodType == "fast") "быстрая еда" else "обычная еда") + ", без инсулина")
+                    handler.postDelayed({ finish() }, RECORDED_SHOWN_MS)
                     return@setOnClickListener
                 }
                 // The same for a walk or a sport session: the controller counts it in the watch's
@@ -341,8 +363,11 @@ class WatchControlActivity : DaggerActivity() {
                                     if (!settled.compareAndSet(false, true)) return
                                     handler.removeCallbacks(fallback)
                                     val startAt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(System.currentTimeMillis() + start * 60_000L))
-                                    showStatus("Записано на часах: ${if (mode == "WALK") "прогулка" else "спорт"} $duration мин с $startAt" + (if (start > 0) " (через $start мин)" else "") + ". Телефон запишет при связи")
-                                    handler.postDelayed({ finish() }, 2_200)
+                                    showRecorded(
+                                        "Записано: ${if (mode == "WALK") "прогулка" else "спорт"} $duration мин",
+                                        "с $startAt" + (if (start > 0) " (через $start мин)" else "") + ". Телефон запишет при связи"
+                                    )
+                                    handler.postDelayed({ finish() }, RECORDED_SHOWN_MS)
                                 }
                             },
                             handler, android.app.Activity.RESULT_CANCELED, null, null
@@ -525,6 +550,19 @@ class WatchControlActivity : DaggerActivity() {
 
     private fun showStatus(message: String) { statusView?.let { it.text = message; it.visibility = View.VISIBLE } }
 
+    /** The entry is kept: [headline] large in the form's place, [note] under it, until the form closes. */
+    private fun showRecorded(headline: String, note: String) {
+        recorded = true
+        if (::body.isInitialized) body.visibility = View.GONE
+        pendingBlock?.visibility = View.GONE
+        deliveryStrip?.visibility = View.GONE
+        recordedHead?.text = headline
+        recordedNote?.text = note
+        recordedBlock?.visibility = View.VISIBLE
+        if (::scroll.isInitialized) scroll.scrollTo(0, 0)
+        android.util.Log.i(DeliveryStatus.LOG_TAG, "input form: recorded | $headline | $note")
+    }
+
     private fun clearStatus() { statusView?.let { it.text = ""; if (compactForm) it.visibility = View.GONE } }
     private var statusView: TextView? = null
 
@@ -553,6 +591,9 @@ class WatchControlActivity : DaggerActivity() {
         const val PHONE_PROBE_MS = 1_500L
         const val PHONE_ANSWER_MS = 12_000L
         const val DOSE_FILED_MS = 2_500L
+
+        /** Long enough to read what was recorded before the form closes. */
+        const val RECORDED_SHOWN_MS = 2_500L
     }
     override fun onStart() {
         super.onStart()
@@ -610,6 +651,8 @@ class WatchControlActivity : DaggerActivity() {
     /** The line about the dose before; and, while a dose is on its way, the block that stands in the form's place. */
     private fun refreshDeliveryStrip() {
         val strip = deliveryStrip ?: return
+        // What was just recorded stands on the screen until the form closes; nothing else is drawn over it.
+        if (recorded) return
         val now = System.currentTimeMillis()
         val progress = DeliveryStatus.progress(this, now)
         // What this form asked the phone for has been confirmed and is on its way, or given: the form's work is

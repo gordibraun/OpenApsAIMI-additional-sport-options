@@ -21,6 +21,35 @@ class WatchRegulatorTest {
         assertThat(decision.wantedPercent).isEqualTo(100)
     }
 
+    @Test fun `the decision carries the carbohydrates on board for the face, those entered on the watch among them`() {
+        // 06.12.2026: with the phone away the face showed no carbohydrates at all, whatever was entered on the watch.
+        val fixture = Fixture().glucose(130.0)
+        assertThat(fixture.decide().cobNowG).isEqualTo(0.0)
+
+        // Nine grams entered on the watch two minutes ago: all but there still.
+        fixture.carbs = listOf(CarbsRecord(fixture.minutesAgo(2.0), 9))
+        val justEntered = fixture.decide().cobNowG!!
+        assertThat(justEntered).isGreaterThan(8.0)
+        assertThat(justEntered).isAtMost(9.0)
+
+        // An hour and a half on, part of them has been absorbed; the next day none are left.
+        fixture.carbs = listOf(CarbsRecord(fixture.minutesAgo(90.0), 9))
+        fixture.snapshot = fixture.snapshot(ageMinutes = 120.0)
+        val later = fixture.decide().cobNowG!!
+        assertThat(later).isLessThan(justEntered)
+        assertThat(later).isAtLeast(0.0)
+
+        // What the phone's last run counted is in it too, absorbed on by the same model.
+        val counted = Fixture().glucose(130.0)
+        counted.snapshot = counted.snapshot(ageMinutes = 2.0, cob = 30.0)
+        assertThat(counted.decide().cobNowG!!).isGreaterThan(25.0)
+
+        // Without the phone's snapshot nobody has a count.
+        val blind = Fixture().glucose(130.0)
+        blind.snapshot = null
+        assertThat(blind.decide().cobNowG).isNull()
+    }
+
     @Test fun `a slow glide towards the target is not a fast fall`() {
         // 3 mg/dL per five minutes is 36 an hour; the phone counts 65 an hour as fast.
         val decision = Fixture().glucose(135.0, per5 = -3.0).decide()
