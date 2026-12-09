@@ -434,6 +434,20 @@ sealed class EventData : Event() {
     @Serializable
     data class SnoozeAlert(val timeStamp: Long) : EventData()
 
+    /**
+     * The phone's answer to [SnoozeAlert]: what it has silenced. [timeStamp] is the request's own, so the
+     * watch can tell this answer from the answer to an earlier press.
+     *
+     * [carbsHiddenMinutes] is 0 when no "carbohydrates suggested" notice was ringing. [xdripAsked] says only
+     * that xDrip was asked: whether it obeys is its own setting, and it does not report back.
+     */
+    @Serializable
+    data class SnoozeAlertResult(
+        val timeStamp: Long,
+        val carbsHiddenMinutes: Int = 0,
+        val xdripAsked: Boolean = false
+    ) : EventData()
+
     // Wear -> Wear (workaround)
     @Serializable
     data class LoopStatePreSelect(

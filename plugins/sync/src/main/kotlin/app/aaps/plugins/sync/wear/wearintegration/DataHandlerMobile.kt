@@ -132,7 +132,8 @@ class DataHandlerMobile @Inject constructor(
     private val decimalFormatter: DecimalFormatter,
     private val bolusWizardProvider: Provider<BolusWizard>,
     private val pumpStatusProvider: PumpStatusProvider,
-    private val watchControlHandler: WatchControlHandler
+    private val watchControlHandler: WatchControlHandler,
+    private val phoneQuiet: PhoneQuiet
 ) {
 
     @Inject lateinit var automation: Automation
@@ -420,7 +421,8 @@ class DataHandlerMobile @Inject constructor(
             .observeOn(aapsSchedulers.io)
             .subscribe({
                            aapsLogger.debug(LTag.WEAR, "SnoozeAlert received $it from ${it.sourceNodeId}")
-                           uiInteraction.stopAlarm("Muted from wear")
+                           // The answer goes back so that the watch can say what was silenced, and that the phone heard at all.
+                           rxBus.send(EventMobileToWear(phoneQuiet.quiet(it)))
                        }, fabricPrivacy::logException)
         disposable += rxBus
             .toObservable(EventData.WearException::class.java)
@@ -1395,7 +1397,7 @@ class DataHandlerMobile @Inject constructor(
     }
 
     private fun sendStatus(caller: String) {
-        rxBus.send(EventMobileToWear(EventData.WatchControlCapabilities(protocol = 2)))
+        rxBus.send(EventMobileToWear(EventData.WatchControlCapabilities(protocol = 3)))
         val profile = profileFunction.getProfile()
         var status = rh.gs(app.aaps.core.ui.R.string.noprofile)
         var iobSum = ""

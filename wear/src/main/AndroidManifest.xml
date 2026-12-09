@@ -740,7 +740,7 @@
             android:name=".interaction.actions.QuickSnoozeActivity"
             android:exported="true"
             android:icon="@drawable/ic_icon_snooze"
-            android:label="@string/snooze_alert"
+            android:label="Тихо на телефоне"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
