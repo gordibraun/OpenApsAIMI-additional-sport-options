@@ -64,16 +64,37 @@ class RegulationSnapshotBuilder @Inject constructor(
         if (fresh != null) built = fresh
         val snapshot = built?.takeIf { it.pumpSerial == pumpSerial } ?: return null
         val activities = activitiesOnRecord(nowEpochMs)
+        // Read before the figure for now is taken, so that whatever is named here is counted in it.
+        val watchCarbs = watchCarbsOnFile(nowEpochMs)
+        val cobNow = carbohydratesOnBoardNow()
         return snapshot.copy(
             // The permission to act on it runs from the last time the phone was in touch.
             validUntilEpochMs = nowEpochMs + VALID_FOR_MS,
-            cobG = maxOf(snapshot.cobG, carbohydratesOnBoardNow()),
+            cobG = maxOf(snapshot.cobG, cobNow ?: 0.0),
             activities = activities,
             cancelledActivityStarts = cancelledActivities(activities, nowEpochMs),
             lastCarbsAtEpochMs = lastCarbsEntered(nowEpochMs),
-            trials = trialsNow(nowEpochMs)
+            trials = trialsNow(nowEpochMs),
+            // Said only beside a figure for now: the run's own knows nothing of an entry filed since, and the
+            // watch must then go on counting such an entry itself.
+            watchCarbsOnFile = watchCarbs?.takeIf { cobNow != null }
         )
     }
+
+    /**
+     * The carbohydrate entries relayed from the watch that are on file here, by the times the watch gave them -
+     * the newest of the last half day, which is as long as the watch keeps its own. The figure for now counts
+     * each of them from the moment it was filed, so the watch must not add them to it a second time; see
+     * [RegulationSnapshot.watchCarbsOnFile]. An entry the owner has deleted here is named too: it is not in the
+     * figure, and the watch is not to put it back. One stamped ahead of this phone's clock is not named yet -
+     * the figure leaves it out until its time has come. Null when the records cannot be read.
+     */
+    private fun watchCarbsOnFile(nowEpochMs: Long): List<Long>? = runCatching {
+        persistenceLayer.get().getCarbsFromTimeIncludingInvalid(nowEpochMs - WATCH_CARBS_LOOKBACK_MS, true).blockingGet()
+            .filter { it.ids.pumpSerial != null && it.timestamp <= nowEpochMs }
+            .map { it.timestamp }.distinct().sorted().takeLast(WATCH_CARBS_MAX)
+    }.onFailure { aapsLogger.debug(LTag.PUMP, "combowatch: the watch's carbohydrates on file not read for the snapshot: ${it.message}") }
+        .getOrNull()
 
     /**
      * The rules on trial as they stand on this phone, with what they did in the last day: the watch shows the
@@ -146,10 +167,11 @@ class RegulationSnapshotBuilder @Inject constructor(
      * Carbohydrates entered since the run are not in it. The meal bolus that follows them will be
      * in the watch's own record of the pump, and without the carbohydrates beside it that bolus
      * would look to the watch like insulin with nothing to meet it. This is the figure the
-     * overview shows, which counts an entry from the moment it is made.
+     * overview shows, which counts an entry from the moment it is made. Null when the phone has
+     * no such figure right now.
      */
-    private fun carbohydratesOnBoardNow(): Double =
-        runCatching { iobCobCalculator.get().getCobInfo("combowatch").displayCob }.getOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    private fun carbohydratesOnBoardNow(): Double? =
+        runCatching { iobCobCalculator.get().getCobInfo("combowatch").displayCob }.getOrNull()?.takeIf { it.isFinite() }?.coerceAtLeast(0.0)
 
     private fun build(pumpSerial: String): RegulationSnapshot? {
         val request = loop.get().lastRun?.request ?: return null
@@ -260,6 +282,10 @@ class RegulationSnapshotBuilder @Inject constructor(
 
         /** How far back the last entry of carbohydrates is looked for. */
         private const val LAST_CARBS_LOOKBACK_MS = 6 * 60 * 60_000L
+
+        /** The watch keeps its own entries of carbohydrates for half a day; those on file here are named for as long. */
+        private const val WATCH_CARBS_LOOKBACK_MS = 12 * 60 * 60_000L
+        private const val WATCH_CARBS_MAX = 48
 
         /** The note the phone's Activity v2 puts on an exercise record. */
         const val ACTIVITY_NOTE_PREFIX = "AIMI_ACTIVITY_V2 "

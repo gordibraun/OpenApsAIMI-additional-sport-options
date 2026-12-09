@@ -128,4 +128,36 @@ class WatchForecastTest {
         )
         assertThat(earlier.cobNowG).isEqualTo(without.cobNowG)
     }
+
+    @Test fun `carbohydrates the phone has filed are in its figure and are not counted a second time`() {
+        // 09.12.2026: 8 g entered on the watch a minute after the phone's run. The phone filed them and sent its
+        // figure anew, 8 g, under the stamp of that run; the watch added its own 8 on top and worked with 16
+        // for the half hour the phone was then away - 0.9 U too much in the meal dose it advised.
+        val fixture = Fixture().glucose(120.0)
+        val entered = CarbsRecord(fixture.minutesAgo(1.0), 8)
+        fun cob(snapshot: RegulationSnapshot) =
+            WatchForecast(snapshot, GlucoseTrend.from(fixture.readings, fixture.now)!!, DeliveryLog(carbs = listOf(entered)), { 1.2 }, fixture.now).cobNowG
+
+        val phoneHasThem = fixture.snapshot(ageMinutes = 2.0, cob = 8.0).copy(watchCarbsOnFile = listOf(entered.atEpochMs))
+        assertThat(cob(phoneHasThem)).isWithin(0.5).of(8.0)
+
+        // The phone left before it heard of them: its figure is of other food, and the watch's entry goes on top.
+        val phoneHasNot = fixture.snapshot(ageMinutes = 2.0, cob = 8.0).copy(watchCarbsOnFile = emptyList())
+        assertThat(cob(phoneHasNot)).isWithin(1.0).of(16.0)
+
+        // A phone that does not say is taken as before.
+        assertThat(cob(fixture.snapshot(ageMinutes = 2.0, cob = 8.0))).isEqualTo(cob(phoneHasNot))
+    }
+
+    @Test fun `an entry made just before the phone's run is counted once when the phone names it`() {
+        // The allowance for the two clocks let such an entry in on top of a run that had already counted it.
+        val fixture = Fixture().glucose(120.0)
+        val entered = CarbsRecord(fixture.minutesAgo(4.0), 30)
+        fun cob(snapshot: RegulationSnapshot) =
+            WatchForecast(snapshot, GlucoseTrend.from(fixture.readings, fixture.now)!!, DeliveryLog(carbs = listOf(entered)), { 1.2 }, fixture.now).cobNowG
+
+        val counted = fixture.snapshot(ageMinutes = 2.0, cob = 30.0)
+        assertThat(cob(counted.copy(watchCarbsOnFile = listOf(entered.atEpochMs)))).isWithin(1.5).of(30.0)
+        assertThat(cob(counted)).isGreaterThan(55.0)
+    }
 }

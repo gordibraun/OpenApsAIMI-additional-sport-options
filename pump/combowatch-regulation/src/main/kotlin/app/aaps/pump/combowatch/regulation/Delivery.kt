@@ -1,5 +1,6 @@
 package app.aaps.pump.combowatch.regulation
 
+import app.aaps.pump.combowatch.protocol.RegulationSnapshot
 import kotlin.math.min
 
 /** A temporary basal as the watch's own driver recorded it on the pump. */
@@ -36,6 +37,33 @@ data class BolusRecord(
 
 /** Carbohydrates the owner entered on the watch. */
 data class CarbsRecord(val atEpochMs: Long, val grams: Int)
+
+/**
+ * Which of the carbohydrates entered on this watch are to be counted on top of the phone's figure in a snapshot,
+ * because that figure does not hold them.
+ *
+ * The figure is stamped with the phone's loop run, but the phone refreshes it every time it sends the snapshot,
+ * and it counts an entry from the moment it files it. So an entry made on the watch after the run is in the
+ * figure as soon as the phone has it - half a second later when the two are in touch - while by its time it
+ * still reads as newer than the snapshot. Going by the times alone, the watch counted such an entry a second
+ * time until the next run's snapshot came, and for as long as the phone stayed away if it left before that
+ * (09.12.2026: 8 g entered at 08:07 stood as 16 g for the half hour that followed). The same happened to an
+ * entry made in the minutes just before a run, which the allowance for the two clocks let in again.
+ *
+ * A phone that says which of the watch's entries it had on file settles it: those are never added. What it does
+ * not name is counted by its time, as before - and so is everything, with a phone that names nothing.
+ */
+object OwnCarbs {
+
+    /**
+     * The entries of [own] that [snapshot]'s carbohydrates do not hold: made after the run it is stamped with,
+     * or up to [clockToleranceMs] before it, and not among those the phone had on file when it sent it.
+     */
+    fun missingFrom(snapshot: RegulationSnapshot, own: List<CarbsRecord>, clockToleranceMs: Long = 0L): List<CarbsRecord> {
+        val onFile = snapshot.watchCarbsOnFile?.toHashSet()
+        return own.filter { it.atEpochMs > snapshot.madeAtEpochMs - clockToleranceMs && (onFile == null || it.atEpochMs !in onFile) }
+    }
+}
 
 /**
  * What the pump actually delivered lately, kept by the watch from its own driver's events.

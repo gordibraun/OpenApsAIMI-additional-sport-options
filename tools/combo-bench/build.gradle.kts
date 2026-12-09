@@ -28,8 +28,8 @@ android {
         create("manual") {
             dimension = "device"
             applicationIdSuffix = ".manual"
-            versionCode = 83
-            versionName = "0.83-three-taps"
+            versionCode = 84
+            versionName = "0.84-carbs-once"
             buildConfigField("boolean", "MANUAL_TARGET", "true")
         }
     }

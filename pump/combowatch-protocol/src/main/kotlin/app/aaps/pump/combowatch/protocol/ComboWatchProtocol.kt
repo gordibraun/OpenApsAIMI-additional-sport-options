@@ -637,7 +637,21 @@ data class RegulationSnapshot(
      * of its last run above no longer describe the hour; see [DaySchedule]. Null from a phone that sends none -
      * the watch's forecast then ends four hours after [madeAtEpochMs], as it did before 01.12.2026.
      */
-    val schedule: DaySchedule? = null
+    val schedule: DaySchedule? = null,
+    /**
+     * The carbohydrate entries relayed from this watch that the phone had on file when the snapshot was sent:
+     * their times exactly as the watch stamped them, for the last half day, those the owner has since deleted
+     * included. Whatever of them is still on board is within [cobG] already - the phone counts an entry from
+     * the moment it files it, not from its next loop run - so on top of [cobG] the watch adds only those of its
+     * own entries that are not in this list. Null from a phone that does not say; the watch then goes by the
+     * entries' times against [madeAtEpochMs], as before.
+     *
+     * 09.12.2026: 8 g entered on the watch at 08:07, filed by the phone at once, were in the [cobG] of a
+     * snapshot still stamped with the loop run of 08:06 - and the watch, taking them for newer than the
+     * snapshot, counted them again for the half hour the phone was then away: 0.9 U too much in the meal dose
+     * it worked out, and a forecast high enough for it to want another 1.5 U by itself.
+     */
+    val watchCarbsOnFile: List<Long>? = null
 ) {
 
     /**
@@ -756,6 +770,8 @@ data class RegulationSnapshot(
             lastCarbsAtEpochMs?.let { put("lastCarbsAt", it) }
             trials?.let { put("trials", it.toJson()) }
             schedule?.let { put("schedule", it.toJson()) }
+            // Written even when empty: "none on file" is an answer, and not the same as a phone that does not say.
+            watchCarbsOnFile?.let { stamps -> put("watchCarbs", JSONArray().apply { stamps.forEach { put(it) } }) }
         }
 
     companion object {
@@ -785,7 +801,8 @@ data class RegulationSnapshot(
             lastCarbsAtEpochMs = if (json.has("lastCarbsAt")) json.optLong("lastCarbsAt").takeIf { it > 0L } else null,
             trials = json.optJSONObject("trials")?.let { runCatching { Trials.fromJson(it) }.getOrNull() },
             // Whatever is wrong with this part, the snapshot itself must still be read: it is the standing permission.
-            schedule = json.optJSONObject("schedule")?.let { DaySchedule.fromJson(it) }
+            schedule = json.optJSONObject("schedule")?.let { DaySchedule.fromJson(it) },
+            watchCarbsOnFile = json.optJSONArray("watchCarbs")?.let { array -> runCatching { List(array.length()) { array.getLong(it) } }.getOrNull() }
         )
     }
 }

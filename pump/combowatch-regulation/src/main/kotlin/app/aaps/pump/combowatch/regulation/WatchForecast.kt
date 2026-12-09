@@ -124,13 +124,14 @@ internal class WatchForecast(
 
     /**
      * Carbohydrates still to be absorbed now: the snapshot's amount, absorbed on by the phone's
-     * model, plus what the owner entered on the watch after the snapshot was made - the phone
-     * knows nothing of those until it is back, and a snapshot made after them already counts them.
+     * model, plus what the owner entered on the watch that the snapshot's amount does not hold -
+     * the phone knows nothing of those until it is back. What the phone had on file when it sent
+     * the snapshot is in its amount and is not added again; see [OwnCarbs].
      */
     val cobNowG: Double = snapshot.cobG.coerceAtLeast(0.0) *
         CarbAbsorptionModel.remainingFraction(elapsedMinutes = minutesSinceSnapshot, selectedFoodType = null, delta = trend.delta) +
-        delivery.carbs
-            .filter { it.atEpochMs > snapshot.madeAtEpochMs - CLOCK_TOLERANCE_MS && it.atEpochMs <= nowEpochMs }
+        OwnCarbs.missingFrom(snapshot, delivery.carbs, CLOCK_TOLERANCE_MS)
+            .filter { it.atEpochMs <= nowEpochMs }
             .sumOf { it.grams * CarbAbsorptionModel.remainingFraction((nowEpochMs - it.atEpochMs) / 60_000.0, selectedFoodType = null, delta = trend.delta) }
 
     /** What the insulin at work is doing to glucose right now, units per minute, net of profile basal. */

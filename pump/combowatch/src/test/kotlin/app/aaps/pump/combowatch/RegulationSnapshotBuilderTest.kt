@@ -232,6 +232,63 @@ class RegulationSnapshotBuilderTest : TestBaseWithProfile() {
         assertThat(builder.current(pump, nowEpochMs = runAt + 180_000)!!.cobG).isEqualTo(12.0)
     }
 
+    private fun carbs(at: Long, grams: Double, fromWatch: Boolean = true, valid: Boolean = true) = app.aaps.core.data.model.CA(
+        timestamp = at, duration = 0, amount = grams, isValid = valid,
+        ids = if (fromWatch) app.aaps.core.data.model.IDs(pumpType = PumpType.ACCU_CHEK_COMBO, pumpSerial = pump) else app.aaps.core.data.model.IDs()
+    )
+
+    private fun carbsOnFile(vararg records: app.aaps.core.data.model.CA) =
+        whenever(persistence.getCarbsFromTimeIncludingInvalid(any(), any())).thenReturn(io.reactivex.rxjava3.core.Single.just(records.toList()))
+
+    @Test
+    fun `the watch's carbohydrates on file are named beside the figure that counts them`() {
+        // 09.12.2026: 8 g entered on the watch at 08:07:21 were in the figure sent at 08:07:30, under the stamp of
+        // the run of 08:06:06 - and the watch, going by the times, counted them again.
+        val now = runAt + 84_000L
+        val fromWatch = runAt + 75_000L
+        carbsOnFile(
+            carbs(runAt - 3 * 60 * 60_000L, 20.0),                       // from the watch, hours ago
+            carbs(runAt - 30 * 60_000L, 30.0, fromWatch = false),         // entered in the phone's wizard: not the watch's
+            carbs(runAt + 20_000L, 5.0, valid = false),                   // from the watch, deleted here since
+            carbs(fromWatch, 8.0),
+            carbs(now + 30_000L, 6.0)                                     // stamped ahead of this phone's clock: not counted yet
+        )
+        whenever(iobCobCalculator.getCobInfo(any())).thenReturn(CobInfo(runAt, 20.0, 0.0))
+
+        val snapshot = builder.current(pump, nowEpochMs = now)!!
+
+        assertThat(snapshot.cobG).isEqualTo(20.0)
+        assertThat(snapshot.madeAtEpochMs).isEqualTo(runAt)
+        assertThat(snapshot.watchCarbsOnFile).containsExactly(runAt - 3 * 60 * 60_000L, runAt + 20_000L, fromWatch).inOrder()
+        // And it survives the trip through the lease message.
+        assertThat(RegulationSnapshot.fromJson(snapshot.toJson()).watchCarbsOnFile).isEqualTo(snapshot.watchCarbsOnFile)
+    }
+
+    @Test
+    fun `with none of the watch's carbohydrates on file the snapshot says so`() {
+        carbsOnFile(carbs(runAt - 30 * 60_000L, 30.0, fromWatch = false))
+        whenever(iobCobCalculator.getCobInfo(any())).thenReturn(CobInfo(runAt, 0.0, 0.0))
+        assertThat(builder.current(pump, nowEpochMs = runAt + 60_000L)!!.watchCarbsOnFile).isEmpty()
+    }
+
+    @Test
+    fun `without a figure for now nothing is named - the run's own figure does not hold an entry made since`() {
+        carbsOnFile(carbs(runAt + 75_000L, 8.0))
+        whenever(iobCobCalculator.getCobInfo(any())).thenReturn(CobInfo(runAt, null, 0.0))
+        assertThat(builder.current(pump, nowEpochMs = runAt + 84_000L)!!.watchCarbsOnFile).isNull()
+        whenever(iobCobCalculator.getCobInfo(any())).thenThrow(IllegalStateException("not calculated yet"))
+        assertThat(builder.current(pump, nowEpochMs = runAt + 84_000L)!!.watchCarbsOnFile).isNull()
+    }
+
+    @Test
+    fun `records that cannot be read name nothing, and the snapshot still goes out`() {
+        whenever(persistence.getCarbsFromTimeIncludingInvalid(any(), any())).thenThrow(IllegalStateException("database busy"))
+        whenever(iobCobCalculator.getCobInfo(any())).thenReturn(CobInfo(runAt, 8.0, 0.0))
+        val snapshot = builder.current(pump, nowEpochMs = runAt + 84_000L)!!
+        assertThat(snapshot.watchCarbsOnFile).isNull()
+        assertThat(snapshot.cobG).isEqualTo(12.0)
+    }
+
     @Test
     fun `without a figure for carbohydrates now the run's own stands`() {
         whenever(iobCobCalculator.getCobInfo(any())).thenReturn(CobInfo(runAt, null, 0.0))

@@ -39,6 +39,7 @@ import app.aaps.pump.combowatch.regulation.WatchRegulator
 import app.aaps.pump.combowatch.regulation.GlucoseReading
 import app.aaps.pump.combowatch.regulation.GlucoseTrend
 import app.aaps.pump.combowatch.regulation.InsulinEffectiveness
+import app.aaps.pump.combowatch.regulation.OwnCarbs
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -1760,7 +1761,10 @@ internal class ControllerHost private constructor(context: Context) {
             FaceFreshness.bolusMissingFromFigure(it.learnedAtEpochMs, iobBaseAt, byPhone = !useOwn, reportPending = it.atEpochMs in unreportedBoluses)
         }.sumOf { it.units * FaceFreshness.leftOfBolus(now - it.atEpochMs, insulinCurve) }
         val iob = (if (useOwn) own?.optDouble("iobU")?.takeIf { it.isFinite() } else phoneForIob?.iobU)?.let { it + bolusesSinceIobBase }
-        val ownCarbsSinceSnapshot = phoneSnapshot?.let { s -> autonomy.carbs().filter { it.atEpochMs > s.madeAtEpochMs }.sumOf { it.grams } } ?: 0
+        // What was entered here after the phone's run and is not in its figure yet. An entry the phone has filed is in
+        // the figure of the very next snapshot, though that one is still stamped with the run before the entry
+        // (09.12.2026: 8 g entered at 08:07 showed as 16 for half an hour); see OwnCarbs.
+        val ownCarbsSinceSnapshot = phoneSnapshot?.let { s -> OwnCarbs.missingFrom(s, autonomy.carbs()).sumOf { it.grams } } ?: 0
         // Alone, the watch's own count of them: the forecast's, and what was entered after that forecast.
         val cob = FaceFreshness.carbsOnBoardG(
             ownFigure = useOwn, ownCobG = own?.optDouble("cobG"), enteredSinceOwnG = ownCarbsSinceForecast,

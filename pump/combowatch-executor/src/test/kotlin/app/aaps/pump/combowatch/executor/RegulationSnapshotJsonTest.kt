@@ -26,6 +26,18 @@ class RegulationSnapshotJsonTest {
         assertNull(RegulationSnapshot.fromJson(snapshot().toJson()).lastCarbsAtEpochMs)
     }
 
+    @Test fun `the watch's carbohydrates the phone has on file survive the trip, none is a statement, and an older phone says nothing`() {
+        val onFile = listOf(1_796_792_841_512L, 1_796_794_733_004L)
+        assertEquals(onFile, RegulationSnapshot.fromJson(org.json.JSONObject(snapshot().copy(watchCarbsOnFile = onFile).toJson().toString())).watchCarbsOnFile)
+        // "None of yours on file" lets the watch count its own; it is not the silence of a phone that does not say.
+        assertEquals(emptyList<Long>(), RegulationSnapshot.fromJson(org.json.JSONObject(snapshot().copy(watchCarbsOnFile = emptyList()).toJson().toString())).watchCarbsOnFile)
+        assertNull(RegulationSnapshot.fromJson(snapshot().toJson()).watchCarbsOnFile)
+        // A list that cannot be read is no list, and the snapshot itself is still read.
+        val garbled = snapshot().toJson().put("watchCarbs", org.json.JSONArray().put("нет"))
+        assertNull(RegulationSnapshot.fromJson(garbled).watchCarbsOnFile)
+        assertEquals(4.7, RegulationSnapshot.fromJson(garbled).cobG)
+    }
+
     @Test fun `the rules on trial and what they did reach the watch as the phone said them`() {
         val trials = RegulationSnapshot.Trials(
             capOn = true, warnMode = RegulationSnapshot.Trials.WARN_RECORD,
