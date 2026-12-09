@@ -381,7 +381,7 @@ class WatchControlActivity : DaggerActivity() {
                 // here the phone's own wizard is asked as before, and if it does not answer in
                 // time, the watch's own screen is offered.
                 // A dose typed in with the pump driven through this watch: the same question to
-                // the phone, and without it the dose is given from the watch after a double press.
+                // the phone, and without it the dose is given from the watch after three quick taps.
                 if (requestKind == "INSULIN" && amount > 0 && ComboWatchMode.isWatchMode(this@WatchControlActivity)) {
                     buttons.forEach { it.isEnabled = false }
                     showStatus("Проверяем, рядом ли телефон…")
