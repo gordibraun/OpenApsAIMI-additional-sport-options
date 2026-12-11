@@ -248,6 +248,43 @@ class CorrectionTest {
         assertThat(absurd.smbTenthsIU).isAtMost((WatchRegulator.MAX_SMB_RESISTANT_U * 10).toInt())
     }
 
+    // ---- a rise beyond the carbohydrates on file (owner's "давай", 11.12.2026) ---------------------------------------
+
+    /** A few grams of a meal on paper an hour after it, and glucose climbing by 10 every five minutes. */
+    private fun riseBeyondCarbs() = Fixture().apply {
+        glucose(186.0, 10.0)
+        snapshot = snapshot(ageMinutes = 60.0, cob = 15.0, bolusUnits = 3.0, bolusAgeAtSnapshot = 60.0)
+    }
+
+    @Test fun `a rise beyond the carbohydrates on file is dosed for, under the same caps`() {
+        val f = riseBeyondCarbs()
+        val d = WatchRegulator().decide(f.inputs(carbs = emptyList()))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.CORRECTION)
+        assertThat(d.explanation).contains("с подъёмом сверх записанных углеводов")
+        // The forecast the face and the journal show stays that of the carbohydrates on file; what it alone asks for:
+        val onFile = d.forecastMgdl!!
+        val onFileReq = (minOf(onFile.drop(WatchRegulator.PEAK_STEPS_WITH_CARBS).min(), onFile.last()) - 117.0) / 50.0
+        assertThat(d.insulinReqU!!).isGreaterThan(onFileReq + 0.3)
+        assertThat(d.smbTenthsIU).isAtMost((WatchRegulator.MAX_SMB_U * 10).toInt())
+        assertThat(d.wantedPercent).isAtMost(WatchRegulator.MAX_RAISE_PERCENT)
+    }
+
+    @Test fun `what holds insulin back keeps the forecast of the carbohydrates on file`() {
+        // A big dose half an hour ago and a strong rise: by the rise glucose stays up, by the grams on paper it goes
+        // under the floor. Basal is held back all the same, and nothing is added.
+        val f = Fixture().apply {
+            glucose(170.0, 12.0)
+            snapshot = snapshot(ageMinutes = 10.0, cob = 3.0, bolusUnits = 4.0, bolusAgeAtSnapshot = 30.0)
+        }
+        val forecast = WatchForecast(f.snapshot!!, GlucoseTrend.from(f.readings, f.now)!!, DeliveryLog(), { 1.2 }, f.now)
+        assertThat(forecast.series(1.2).min()).isLessThan(WatchRegulator.FLOOR_MGDL.toInt())
+        assertThat(forecast.series(1.2, countRise = true).min()).isAtLeast(WatchRegulator.FLOOR_MGDL.toInt())
+        val d = WatchRegulator().decide(f.inputs(carbs = emptyList()))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.FORECAST_LOW)
+        assertThat(d.wantedPercent).isLessThan(100)
+        assertThat(d.smbTenthsIU).isEqualTo(0)
+    }
+
     @Test fun `a planned microbolus lowers the forecast the plan is checked against`() {
         val f = meal()
         val forecast = WatchForecast(f.snapshot!!, GlucoseTrend.from(f.readings, f.now)!!, DeliveryLog(), { 1.2 }, f.now)

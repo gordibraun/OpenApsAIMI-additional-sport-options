@@ -30,6 +30,13 @@ import kotlin.math.roundToInt
  * it is confident. The watch has none of that and takes the cautious end of that scale: a rise
  * counts for what the sensor shows of it and no more.
  *
+ * While carbohydrates are on file the shared engine draws only their curve and sets the rise the
+ * sensor shows aside, so a meal bigger or slower than entered goes unseen until the last gram is
+ * absorbed on paper. For how much to add (and only for that) [series] can also be asked for the
+ * forecast the rise alone makes, without the carbohydrates on file, and gives the higher of the
+ * two at every step: either view on its own, never the two added up, so the grams entered are not
+ * counted twice. Everything that holds insulin back keeps the forecast of the carbohydrates on file.
+ *
  * Since 01.12.2026 the forecast does not end four hours after the phone's last run. Nothing in it
  * needs the phone once that run's insulin has acted: the insulin since is in the watch's own record
  * of the pump, with the curve the phone sent, and the carbohydrates are the ones entered on the
@@ -168,11 +175,21 @@ internal class WatchForecast(
 
     private val profile = profileForForecast(coefficients.carbRatioGPerU, sensitivity, coefficients.targetMgdl)
 
+    /** Whether the rise the sensor shows is more than the carbohydrates on file let the forecast see; see [series]. */
+    val riseUnseen: Boolean get() = cobNowG > 0.0 && (carbImpact?.observedMgdlPer5m ?: 0.0) > 0.0
+
     /**
      * Glucose every five minutes for the next four hours if the pump runs at [rateUph] for
      * [minutes] and at profile basal afterwards. The first value is glucose now.
+     *
+     * With [countRise] and carbohydrates on file, every step is the higher of this forecast and
+     * the one the rise the sensor shows makes without them - the engine's own forecast for no
+     * carbohydrates on file, in which that rise is carried on, fading within the hour. Either view
+     * on its own, never the two added up. 11.12.2026, the phone away from 10:43 and a meal of 10:16
+     * on file: glucose went from 144 at 11:25 to 206 at 12:25 while the forecast, 4-19 g of it on
+     * paper and the rise set aside, ended at 131-142 throughout.
      */
-    fun series(rateUph: Double, minutes: Int = 30, smbU: Double = 0.0): List<Int> {
+    fun series(rateUph: Double, minutes: Int = 30, smbU: Double = 0.0, countRise: Boolean = false): List<Int> {
         // The engine reads, for the step ending k * 5 minutes from now, the entry at that time.
         val entries = Array(STEPS + 1) { index ->
             val at = nowEpochMs + index * 300_000L
@@ -180,11 +197,11 @@ internal class WatchForecast(
             IobTotal(time = at, activity = snapshotActivityAt(at) + extra)
         }
         val basalNow = pumpBasalUphAt(nowEpochMs)
-        val predicted = AdvancedPredictionEngine.predict(
+        fun predict(cobG: Double) = AdvancedPredictionEngine.predict(
             currentBG = trend.mgdl,
             iobArray = entries,
             finalSensitivity = sensitivity,
-            cobG = cobNowG,
+            cobG = cobG,
             profile = profile,
             delta = trend.delta,
             plannedSmbU = smbU,
@@ -197,7 +214,9 @@ internal class WatchForecast(
             uamConfidence = 0.0,
             targetBG = coefficients.targetMgdl,
             plannedInsulinAction = action
-        ).map { it.roundToInt() }
+        )
+        val onFile = predict(cobNowG)
+        val predicted = (if (countRise && riseUnseen) onFile.zip(predict(0.0)) { a, b -> maxOf(a, b) } else onFile).map { it.roundToInt() }
         // What the activity uses comes off afterwards, as the phone takes it off its predictions.
         return activity?.let { ActivityEffect.adjust(predicted, it, nowEpochMs, basalNow, coefficients.sensitivityMgdlPerU) } ?: predicted
     }

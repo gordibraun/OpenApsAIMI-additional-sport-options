@@ -114,6 +114,40 @@ class WatchForecastTest {
         assertThat(at(2.0, per5 = 0.0).cobSteadyG).isWithin(1.5).of(30.0)
     }
 
+    @Test fun `with carbohydrates on file the rise the sensor shows counts only when asked, and never lowers the forecast`() {
+        // 11.12.2026, the phone away: a few grams of a meal on paper, glucose climbing by 10 every five minutes, and the
+        // forecast of the grams on paper ending far below where glucose was going.
+        val f = Fixture().glucose(186.0, 10.0)
+        f.snapshot = f.snapshot(ageMinutes = 60.0, cob = 15.0, bolusUnits = 3.0, bolusAgeAtSnapshot = 60.0)
+        val forecast = forecast(f)
+        assertThat(forecast.riseUnseen).isTrue()
+        val onFile = forecast.series(1.2)
+        val withRise = forecast.series(1.2, countRise = true)
+        for (step in onFile.indices) assertThat(withRise[step]).isAtLeast(onFile[step])
+        assertThat(withRise.max()).isGreaterThan(onFile.max() + 10)
+        assertThat(withRise.last()).isGreaterThan(onFile.last())
+        // Either view on its own, never the two added up: no higher than the forecast of the rise alone.
+        val riseAlone = Fixture().glucose(186.0, 10.0).also { it.snapshot = it.snapshot(ageMinutes = 60.0, cob = 0.0, bolusUnits = 3.0, bolusAgeAtSnapshot = 60.0) }
+        val alone = forecast(riseAlone).series(1.2)
+        for (step in withRise.indices) assertThat(withRise[step]).isEqualTo(maxOf(onFile[step], alone[step]))
+    }
+
+    @Test fun `without carbohydrates on file, or with glucose falling, counting the rise changes nothing`() {
+        // Without grams on paper the engine already carries the rise on; falling, there is no rise to carry.
+        val none = Fixture().glucose(186.0, 10.0)
+        none.snapshot = none.snapshot(bolusUnits = 3.0, bolusAgeAtSnapshot = 60.0)
+        forecast(none).let {
+            assertThat(it.riseUnseen).isFalse()
+            assertThat(it.series(1.2, countRise = true)).isEqualTo(it.series(1.2))
+        }
+        val falling = Fixture().glucose(186.0, -6.0)
+        falling.snapshot = falling.snapshot(cob = 15.0, bolusUnits = 3.0, bolusAgeAtSnapshot = 60.0)
+        forecast(falling).let {
+            assertThat(it.riseUnseen).isFalse()
+            assertThat(it.series(1.2, countRise = true)).isEqualTo(it.series(1.2))
+        }
+    }
+
     @Test fun `a snapshot is used for a forecast only while it can support one`() {
         val fixture = Fixture()
         assertThat(WatchForecast.usable(fixture.snapshot(ageMinutes = 2.0), fixture.now)).isTrue()

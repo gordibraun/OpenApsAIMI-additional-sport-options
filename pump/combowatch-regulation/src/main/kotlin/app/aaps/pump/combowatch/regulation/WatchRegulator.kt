@@ -473,9 +473,16 @@ class WatchRegulator {
             val mealContext = cob >= MEAL_COB_MIN_G ||
                 inputs.delivery.carbs.any { (now - it.atEpochMs) in 0L..MEAL_CONTEXT_MS }
             val peakSteps = if (mealContext) PEAK_STEPS_WITH_CARBS else PEAK_STEPS
-            val eventual = atProfile.last()
-            val minAfterPeak = atProfile.drop(peakSteps).minOrNull() ?: eventual
-            val minPred = min(minAfterPeak, eventual)
+            fun lowestAhead(series: List<Int>): Int = min(series.drop(peakSteps).minOrNull() ?: series.last(), series.last())
+            // How much to add goes by the rise the sensor shows as well, when the carbohydrates on file leave it out of
+            // the forecast (owner's "давай", 11.12.2026; see WatchForecast.series). Everything that holds insulin back -
+            // the floor above, the check of the plan below, the raise already running - keeps the forecast of the
+            // carbohydrates on file, so the rise can only add, under the same caps, never take a cut away.
+            val onFileMinPred = lowestAhead(atProfile)
+            val withRise = if (forecast.riseUnseen) runCatching { forecast.series(basalNow, countRise = true) }.getOrNull() else null
+            val minPred = withRise?.let { lowestAhead(it) }?.coerceAtLeast(onFileMinPred) ?: onFileMinPred
+            val forecastText = "прогноз $minPred (после ${peakSteps * 5} мин)" +
+                (if (minPred > onFileMinPred) ", с подъёмом сверх записанных углеводов; по ним $onFileMinPred" else "")
             // The owner's resistance factor widens the caps; the coefficients it scales are already in the snapshot.
             val f = inputs.resistanceFactor.coerceIn(1.0, MAX_RESISTANCE_FACTOR)
             val caps = resistantCaps(f)
@@ -512,11 +519,11 @@ class WatchRegulator {
             ) stillWantedU = req
             if (wouldCorrect && lowAgoMs != null && lowAgoMs < AFTER_LOW_MS) {
                 rule = Rule.AFTER_LOW
-                text = "$glucoseText: прогноз $minPred (после ${peakSteps * 5} мин), цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
+                text = "$glucoseText: $forecastText, цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
                     "но ${lowAgoMs / 60_000L} мин назад сахар был ниже ${n(LOW_BAND_STOP_MGDL)}: после низкого часы ничего не добавляют ${AFTER_LOW_MS / 60_000L} мин"
             } else if (wouldCorrect && ownersBolusAgoMs != null && ownersBolusAgoMs < AFTER_OWNERS_BOLUS_MS) {
                 rule = Rule.AFTER_OWNERS_BOLUS
-                text = "$glucoseText: прогноз $minPred (после ${peakSteps * 5} мин), цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
+                text = "$glucoseText: $forecastText, цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
                     "но ваша доза была ${ownersBolusAgoMs / 60_000L} мин назад: часы ничего не добавляют ${AFTER_OWNERS_BOLUS_MS / 60_000L} мин после неё"
             } else if (wouldCorrect) {
                 insulinReq = req
@@ -542,7 +549,7 @@ class WatchRegulator {
                 if (raise > 100 || smbTenths > 0) {
                     wantedPercent = raise
                     rule = Rule.CORRECTION
-                    text = "$glucoseText: прогноз $minPred (после ${peakSteps * 5} мин), цель ${n(goal)} — нужно ${u1(req)} ЕД" +
+                    text = "$glucoseText: $forecastText, цель ${n(goal)} — нужно ${u1(req)} ЕД" +
                         (if (smbTenths > 0) ", микродоза ${u1(smbTenths / 10.0)} ЕД" else "") +
                         (if (raise > 100) ", базал $raise %" else "") +
                         (if (f > 1.0 + 1e-9) " · сопротивление +${((f - 1.0) * 100).roundToInt()} %" else "")
