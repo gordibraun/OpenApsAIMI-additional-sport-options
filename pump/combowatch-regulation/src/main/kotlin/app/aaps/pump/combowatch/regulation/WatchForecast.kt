@@ -134,6 +134,18 @@ internal class WatchForecast(
             .filter { it.atEpochMs <= nowEpochMs }
             .sumOf { it.grams * CarbAbsorptionModel.remainingFraction((nowEpochMs - it.atEpochMs) / 60_000.0, selectedFoodType = null, delta = trend.delta) }
 
+    /**
+     * The same carbohydrates for the face: absorbed at the model's own pace, whatever glucose is doing this minute.
+     * [cobNowG] takes its pace from the present trend and applies it to the whole time since the snapshot, so a turn of
+     * the trend moves it back up with nothing eaten - 11.12.2026 with the phone away: 6 g became 10 at 12:06, 0 became
+     * 3 at 12:56. On the face carbohydrates only go down, and up only with food. The forecast keeps its own figure.
+     */
+    val cobSteadyG: Double = snapshot.cobG.coerceAtLeast(0.0) *
+        CarbAbsorptionModel.remainingFraction(elapsedMinutes = minutesSinceSnapshot, selectedFoodType = null, delta = 0.0) +
+        OwnCarbs.missingFrom(snapshot, delivery.carbs, CLOCK_TOLERANCE_MS)
+            .filter { it.atEpochMs <= nowEpochMs }
+            .sumOf { it.grams * CarbAbsorptionModel.remainingFraction((nowEpochMs - it.atEpochMs) / 60_000.0, selectedFoodType = null, delta = 0.0) }
+
     /** What the insulin at work is doing to glucose right now, units per minute, net of profile basal. */
     private val activityNow: Double = snapshotActivityAt(nowEpochMs) + unaccounted[0] / 5.0
 

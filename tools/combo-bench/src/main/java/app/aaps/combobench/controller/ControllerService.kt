@@ -89,6 +89,14 @@ class ControllerService : Service() {
             PATH_HEAL                          -> heal(host, attempt = payload?.toIntOrNull() ?: 0)
             PATH_STATE                         -> { host.sendEvents(); host.sendHeartbeat() }
             PATH_GLUCOSE, PATH_TICK            -> {
+                // The tick stands in for a sensor gone quiet. It is set five minutes after the last look ended, so it
+                // usually fires a second or a minute after the next reading - and decided on that reading once more.
+                // 11.12.2026, the phone away: a minute after each of its micro-doses the watch looked again at the same
+                // glucose, now with the dose counted, and took back the raise of basal that had come with the dose.
+                if (path == PATH_TICK && host.readingCameWithin(TICK_MS)) {
+                    host.scheduleTickIfAlone()
+                    return
+                }
                 // Alone with a command whose outcome is not known: nobody else will read the pump
                 // back. One try per reading; while it fails, nothing is decided on top of it.
                 val settled = !host.awaitingReconciliation || host.healIfNeeded()

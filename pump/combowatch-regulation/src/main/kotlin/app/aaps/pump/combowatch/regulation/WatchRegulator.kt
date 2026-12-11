@@ -165,7 +165,8 @@ class WatchRegulator {
          * Carbohydrates still being absorbed now, grams, by the watch's forecast model: what the phone's last run
          * counted, absorbed on, plus what the owner has entered on the watch since. Null without a usable snapshot.
          * For the face: until 07.12.2026 the watch alone showed no carbohydrates at all, and a meal entered on it
-         * with the phone away left no trace on the screen.
+         * with the phone away left no trace on the screen. Absorbed at the model's steady pace ([WatchForecast.cobSteadyG]),
+         * so that it never climbs with nothing eaten; the forecast itself goes by the present trend.
          */
         val cobNowG: Double? = null
     )
@@ -463,6 +464,8 @@ class WatchRegulator {
         // plan still keeps above the floor; otherwise first the microbolus goes, then the raise.
         var smbTenths = 0
         var insulinReq: Double? = null
+        // Units still wanted on the same terms as a correction, when they are too few to start one; see the action below.
+        var stillWantedU: Double? = null
         fun u1(value: Double) = String.format(java.util.Locale.US, "%.1f", value)
         if (wanted == null && snapshot != null && coefficients != null && forecast != null && atProfile != null && trend.known) {
             val iob = runCatching { forecast.iobNowU() }.getOrDefault(0.0)
@@ -499,6 +502,14 @@ class WatchRegulator {
             // 67 and 9 g of glucose. The phone, too, gives no micro-dose under 140 on a rise out of a low. With
             // the forecast now running for the whole of a night alone, this is where it must not add.
             val lowAgoMs = inputs.readings.filter { it.mgdl < LOW_BAND_STOP_MGDL && it.atEpochMs <= now }.maxOfOrNull { it.atEpochMs }?.let { now - it }
+            // A third of a unit is what it takes to start a correction, not what it takes to keep one going: basal the
+            // watch raised itself runs its half hour while insulin is still wanted on the same terms, however little.
+            // 11.12.2026, 11:25-12:15, the phone away, glucose from 144 to 201: six raises to 140-150 % for half an
+            // hour, each taken back to 90 % a minute or five later - the micro-dose that came with it had brought what
+            // was wanted under a third of a unit. The pump ran at about profile through the whole rise.
+            if (req > 0.0 && highEnough && !falling && !fastFall && !activityNow &&
+                (lowAgoMs == null || lowAgoMs >= AFTER_LOW_MS) && (ownersBolusAgoMs == null || ownersBolusAgoMs >= AFTER_OWNERS_BOLUS_MS)
+            ) stillWantedU = req
             if (wouldCorrect && lowAgoMs != null && lowAgoMs < AFTER_LOW_MS) {
                 rule = Rule.AFTER_LOW
                 text = "$glucoseText: прогноз $minPred (после ${peakSteps * 5} мин), цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
@@ -565,9 +576,10 @@ class WatchRegulator {
                 // Nothing is to be held back. A reduction still running is left to run out. A
                 // temporary basal above profile is brought down to just under profile when the
                 // forecast does not bear it to its end, or when it is the watch's own raise and
-                // the reason for it is gone - the phone, too, re-decides at every reading.
+                // the reason for it is gone - nothing at all is wanted any more, glucose has turned
+                // down, the owner has dosed - the phone, too, re-decides at every reading.
                 if (runningPercent > 100 && (
-                        (running?.byWatch == true && insulinReq == null) ||
+                        (running?.byWatch == true && insulinReq == null && stillWantedU == null) ||
                             (forecast != null &&
                                 (runCatching { forecast.series(basalNow * runningPercent / 100.0, ceil(remainingMinutes).toInt().coerceAtLeast(5)) }
                                     .getOrNull()?.minOrNull() ?: Int.MAX_VALUE) < floorMgdl)
@@ -608,6 +620,8 @@ class WatchRegulator {
 
             wantedPercent >= 100                               -> when {
                 running == null || runningPercent == 100 -> null
+                runningPercent > 100 && running?.byWatch == true && insulinReq == null && stillWantedU != null ->
+                    "на помпе $runningPercent % от часов ($remainingText): нужно ещё ${stillWantedU?.let { u1(it) }} ЕД — прибавка дорабатывает"
                 runningPercent > 100                     -> "на помпе $runningPercent % $whose ($remainingText): прогноз это выдерживает"
                 else                                     -> "на помпе уже $runningPercent % $whose, $remainingText: пусть доработает"
             }
@@ -645,7 +659,7 @@ class WatchRegulator {
             iobNowU,
             carbsLikePhone?.grams?.takeIf { it > 0 }, smbTenths, insulinReq,
             carbsWithinMin = carbsLikePhone?.takeIf { it.grams > 0 }?.withinMinutes,
-            cobNowG = forecast?.cobNowG?.takeIf { it.isFinite() },
+            cobNowG = forecast?.cobSteadyG?.takeIf { it.isFinite() },
         )
     }
 

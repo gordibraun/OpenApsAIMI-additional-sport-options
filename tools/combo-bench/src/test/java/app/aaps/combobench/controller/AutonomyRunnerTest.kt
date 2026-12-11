@@ -596,4 +596,14 @@ class AutonomyRunnerTest {
         glucose(110.0, 1.0)
         assertFalse(runner.holdOnLow(rehearsal = true)!!.getBoolean("hold"))
     }
+
+    @Test fun `a tick finds nothing to look at while the newest reading is fresh`() {
+        // 11.12.2026: the tick fired a minute after each reading that brought a micro-dose and decided on that
+        // reading again, with the dose counted, taking back the raise of basal that had come with it.
+        assertFalse(runner.readingCameWithin(5 * 60_000L))
+        store.addReading(GlucoseReading(now - 60_000L, 144.0))
+        assertTrue(runner.readingCameWithin(5 * 60_000L))
+        now += 5 * 60_000L
+        assertFalse(runner.readingCameWithin(5 * 60_000L))
+    }
 }

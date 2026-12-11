@@ -102,4 +102,42 @@ class FaceFreshnessTest {
         assertFalse(FaceFreshness.bolusMissingFromFigure(now - min(3), figureAtEpochMs = now - min(1), byPhone = false, reportPending = true))
         assertTrue(FaceFreshness.bolusMissingFromFigure(now - 10_000L, figureAtEpochMs = now - min(1), byPhone = false, reportPending = false))
     }
+
+    @Test fun aBolusIsInThePhonesFigureOnlyOnceThePhoneHadFiledIt() {
+        // 11.12.2026 13:17: a micro-dose of 0.4 U, learned by the watch at 13:17:56; the phone's run at 13:18:06 did not
+        // have it yet, and the face showed 2.7 U instead of 3.1 for two minutes.
+        val learned = now - 30_000L
+        val filed = now - 15_000L
+        assertTrue(FaceFreshness.bolusMissingFromFigure(learned, figureAtEpochMs = learned + 10_000L, byPhone = true, reportPending = false, phoneFiledAtEpochMs = filed))
+        assertFalse(FaceFreshness.bolusMissingFromFigure(learned, figureAtEpochMs = filed + 1_000L, byPhone = true, reportPending = false, phoneFiledAtEpochMs = filed))
+        // Not known when the phone filed it (the watch restarted since): the older rule.
+        assertFalse(FaceFreshness.bolusMissingFromFigure(learned, figureAtEpochMs = learned + 10_000L, byPhone = true, reportPending = false, phoneFiledAtEpochMs = null))
+        // Not reported yet: missing whatever the figure's time.
+        assertTrue(FaceFreshness.bolusMissingFromFigure(learned, figureAtEpochMs = now, byPhone = true, reportPending = true, phoneFiledAtEpochMs = null))
+    }
+
+    @Test fun theWatchsOwnFiguresStandUntilThePhoneHasNewerOnes() {
+        // 11.12.2026 13:16: the phone back after two and a half hours, its first snapshot that of its run at 10:43.
+        val own = now - min(1)
+        assertTrue(FaceFreshness.ownStands(alone = true, ownAtEpochMs = own, phoneMadeAtEpochMs = now))
+        assertTrue(FaceFreshness.ownStands(alone = false, ownAtEpochMs = own, phoneMadeAtEpochMs = now - min(153)))
+        assertFalse(FaceFreshness.ownStands(alone = false, ownAtEpochMs = own, phoneMadeAtEpochMs = now - 10_000L))
+        assertTrue(FaceFreshness.ownStands(alone = false, ownAtEpochMs = own, phoneMadeAtEpochMs = null))
+    }
+
+    @Test fun thePhonesInsulinFigureIsCarriedOnByItsOwnCurve() {
+        val madeAt = now - min(25)
+        // 0.02 U a minute for the 25 minutes since the run: half a unit has acted.
+        assertEquals(6.5, FaceFreshness.phoneIobNow(7.0, madeAt, now, List(48) { 0.02 }), 1e-9)
+        // Part of a five-minute step counts for its part.
+        assertEquals(6.94, FaceFreshness.phoneIobNow(7.0, now - min(3), now, List(48) { 0.02 }), 1e-9)
+        // Below nothing after a stop of basal, the figure comes back up as that shortfall wears off.
+        assertEquals(-0.25, FaceFreshness.phoneIobNow(-0.5, madeAt, now, List(48) { -0.01 }), 1e-9)
+        // Nothing to go by: the figure as it is.
+        assertEquals(7.0, FaceFreshness.phoneIobNow(7.0, madeAt, now, emptyList()), 1e-9)
+        assertEquals(7.0, FaceFreshness.phoneIobNow(7.0, madeAt, now, List(48) { Double.NaN }), 1e-9)
+        assertEquals(7.0, FaceFreshness.phoneIobNow(7.0, now + 5_000L, now, List(48) { 0.02 }), 1e-9)
+        // Past the end of the curve nothing more acts.
+        assertEquals(7.0 - 0.02 * 5 * 48, FaceFreshness.phoneIobNow(7.0, now - min(5 * 60), now, List(48) { 0.02 }), 1e-9)
+    }
 }

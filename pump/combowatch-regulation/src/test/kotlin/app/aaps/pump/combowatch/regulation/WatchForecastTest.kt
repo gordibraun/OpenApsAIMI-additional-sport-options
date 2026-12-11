@@ -98,6 +98,22 @@ class WatchForecastTest {
         assertThat(forecast(fresh).series(1.2).last()).isGreaterThan(120)
     }
 
+    @Test fun `the face's carbohydrates do not climb back when glucose turns`() {
+        // 11.12.2026, the phone away: the figure the forecast works with takes its pace from the present trend and
+        // applies it to the whole time since the snapshot - 6 g became 10 at 12:06 with nothing eaten. The face's own
+        // figure goes at the model's steady pace: the same whatever the trend, and only ever down.
+        fun at(ageMinutes: Double, per5: Double) = Fixture().glucose(150.0, per5).let { f ->
+            f.snapshot = f.snapshot(ageMinutes = ageMinutes, cob = 30.0)
+            forecast(f)
+        }
+        val rising = at(80.0, per5 = 8.0)
+        val turned = at(85.0, per5 = -4.0)
+        assertThat(turned.cobNowG).isGreaterThan(rising.cobNowG)
+        assertThat(turned.cobSteadyG).isLessThan(rising.cobSteadyG)
+        assertThat(at(80.0, per5 = -4.0).cobSteadyG).isEqualTo(rising.cobSteadyG)
+        assertThat(at(2.0, per5 = 0.0).cobSteadyG).isWithin(1.5).of(30.0)
+    }
+
     @Test fun `a snapshot is used for a forecast only while it can support one`() {
         val fixture = Fixture()
         assertThat(WatchForecast.usable(fixture.snapshot(ageMinutes = 2.0), fixture.now)).isTrue()

@@ -61,6 +61,12 @@ internal class ControllerHost private constructor(context: Context) {
     private val journal: CommandJournal = SimpleCommandJournal(initial = loadJournal(), persist = ::saveJournal)
     private val outbox = loadOutbox()
 
+    /**
+     * When the phone said it had each reported bolus, by the bolus's time, for the face (FaceFreshness.bolusMissingFromFigure).
+     * Kept in memory only: after a restart of this process the older rule stands for the boluses filed before it.
+     */
+    private val bolusFiledAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
     @Volatile private var lease: ControlLease? = loadLease()
 
     /** When the phone last said anything, by this watch's clock; survives a restart of the app. */
@@ -1175,6 +1181,9 @@ internal class ControllerHost private constructor(context: Context) {
      */
     fun isLeadingAlone(): Boolean = runner.wantsToRun()
 
+    /** See [AutonomyRunner.readingCameWithin]. */
+    fun readingCameWithin(withinMs: Long): Boolean = runner.readingCameWithin(withinMs)
+
     fun scheduleTickIfAlone() {
         if (runner.wantsToRun()) ControllerService.schedule(context, ControllerService.PATH_TICK, null, ControllerService.TICK_MS)
     }
@@ -1408,7 +1417,12 @@ internal class ControllerHost private constructor(context: Context) {
     fun onEventsAck(payload: String) {
         phoneHeard()
         sendsSinceAck = 0
-        outbox.acknowledge(JSONObject(payload).getLong("upTo"))
+        val upTo = JSONObject(payload).getLong("upTo")
+        // The phone files each reported bolus before it says it has the report: from now on its loop runs count them.
+        val now = System.currentTimeMillis()
+        outbox.pending().filter { it.type == PumpEvent.Type.BOLUS_INFUSED && it.seq <= upTo }.forEach { bolusFiledAt.putIfAbsent(it.timestampEpochMs, now) }
+        bolusFiledAt.keys.removeAll { now - it > BOLUS_FILED_KEPT_MS }
+        outbox.acknowledge(upTo)
     }
 
     // ---- deaf to the phone? -------------------------------------------------------------------------
@@ -1698,8 +1712,10 @@ internal class ControllerHost private constructor(context: Context) {
         val phoneSnapshot = autonomy.snapshot()
         // The watch's own forecast serves the face only while fresh: when the phone has just gone
         // quiet, the last own forecast may be hours old (see [FaceFreshness]); the phone's snapshot
-        // then stays the base, and nothing older than its limits is shown at all.
-        val own = if (alone) autonomy.faceForecast()?.takeIf { FaceFreshness.ownUsable(now, it.optLong("at", 0L)) } else null
+        // then stays the base, and nothing older than its limits is shown at all. With the phone back
+        // it stands until the phone has made newer figures (FaceFreshness.ownStands).
+        val own = autonomy.faceForecast()
+            ?.takeIf { FaceFreshness.ownUsable(now, it.optLong("at", 0L)) && FaceFreshness.ownStands(alone, it.optLong("at", 0L), phoneSnapshot?.madeAtEpochMs) }
         val useOwn = own != null
         val phoneFresh = phoneSnapshot?.takeIf { FaceFreshness.phoneForecastUsable(now, it.madeAtEpochMs) }
         val forecast = if (useOwn) {
@@ -1758,9 +1774,13 @@ internal class ControllerHost private constructor(context: Context) {
         // phone back after an afternoon away, its first figure still without them - most of it has acted.
         val insulinCurve = phoneSnapshot?.insulinRemaining.orEmpty()
         val bolusesSinceIobBase = autonomy.delivery().boluses.filter {
-            FaceFreshness.bolusMissingFromFigure(it.learnedAtEpochMs, iobBaseAt, byPhone = !useOwn, reportPending = it.atEpochMs in unreportedBoluses)
+            FaceFreshness.bolusMissingFromFigure(
+                it.learnedAtEpochMs, iobBaseAt, byPhone = !useOwn, reportPending = it.atEpochMs in unreportedBoluses, phoneFiledAtEpochMs = bolusFiledAt[it.atEpochMs]
+            )
         }.sumOf { it.units * FaceFreshness.leftOfBolus(now - it.atEpochMs, insulinCurve) }
-        val iob = (if (useOwn) own?.optDouble("iobU")?.takeIf { it.isFinite() } else phoneForIob?.iobU)?.let { it + bolusesSinceIobBase }
+        // The phone's figure is that of its run, carried on to now by the run's own insulin curve.
+        val phoneIobNow = phoneForIob?.let { s -> FaceFreshness.phoneIobNow(s.iobU, s.madeAtEpochMs, now, s.insulinActivity).takeIf { it.isFinite() } }
+        val iob = (if (useOwn) own?.optDouble("iobU")?.takeIf { it.isFinite() } else phoneIobNow)?.let { it + bolusesSinceIobBase }
         // What was entered here after the phone's run and is not in its figure yet. An entry the phone has filed is in
         // the figure of the very next snapshot, though that one is still stamped with the run before the entry
         // (09.12.2026: 8 g entered at 08:07 showed as 16 for half an hour); see OwnCarbs.
@@ -1920,6 +1940,9 @@ internal class ControllerHost private constructor(context: Context) {
 
         /** How far back the face's graph reaches. */
         private const val FACE_HISTORY_MS = 90 * 60_000L
+
+        /** Filing times are kept for boluses of the last day; older ones have long been in every figure. */
+        private const val BOLUS_FILED_KEPT_MS = 24 * 60 * 60_000L
         private const val CARBS_CHANNEL = "combo-autonomy-carbs"
         /** The phone's carbs ask buzzes the wrist only when wanted within this many minutes, and once per figure per this long. */
         private const val PHONE_CARBS_ASK_URGENT_MIN = 60

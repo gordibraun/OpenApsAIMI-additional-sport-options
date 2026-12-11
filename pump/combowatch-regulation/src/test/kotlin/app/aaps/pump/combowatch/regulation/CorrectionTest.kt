@@ -93,6 +93,50 @@ class CorrectionTest {
         assertThat(d.action).isEqualTo(WatchRegulator.Action.SetTbr(WatchRegulator.NEAR_PROFILE_PERCENT, WatchRegulator.RESUME_MINUTES))
     }
 
+    // ---- the watch's own raise runs its course (11.12.2026) ----------------------------------------------------------
+
+    /** Glucose a little above the target and steady, nothing on board: a little insulin is wanted, too little to start a correction. */
+    private fun aLittleAbove() = Fixture().apply { glucose(128.0, 0.0) }
+
+    @Test fun `too little wanted to start a correction - none is started`() {
+        val d = WatchRegulator().decide(aLittleAbove().inputs(carbs = emptyList()))
+        assertThat(d.rule).isNotEqualTo(WatchRegulator.Rule.CORRECTION)
+        assertThat(d.insulinReqU).isNull()
+        assertThat(d.action).isEqualTo(WatchRegulator.Action.Leave)
+    }
+
+    @Test fun `a raise the watch set itself runs on while a little insulin is still wanted`() {
+        // 11.12.2026 11:25-12:15: each raise to 150 % went back to 90 % a minute or five later, its micro-dose having
+        // brought what was wanted under the third of a unit it takes to start a correction.
+        val f = aLittleAbove()
+        f.tbrs = listOf(TbrSegment(f.minutesAgo(5.0), percent = 150, durationMinutes = 30, byWatch = true))
+        val d = WatchRegulator().decide(f.inputs(carbs = emptyList()))
+        assertThat(d.action).isEqualTo(WatchRegulator.Action.Leave)
+        assertThat(d.holdText).contains("прибавка дорабатывает")
+    }
+
+    @Test fun `the watch's own raise is taken back once nothing is wanted`() {
+        val f = Fixture().apply { glucose(110.0, 0.0) }
+        f.tbrs = listOf(TbrSegment(f.minutesAgo(5.0), percent = 150, durationMinutes = 30, byWatch = true))
+        val d = WatchRegulator().decide(f.inputs(carbs = emptyList()))
+        assertThat(d.action).isEqualTo(WatchRegulator.Action.SetTbr(WatchRegulator.NEAR_PROFILE_PERCENT, WatchRegulator.RESUME_MINUTES))
+    }
+
+    @Test fun `the watch's own raise is taken back when glucose turns down`() {
+        val f = Fixture().apply { glucose(150.0, -3.0) }
+        f.tbrs = listOf(TbrSegment(f.minutesAgo(5.0), percent = 150, durationMinutes = 30, byWatch = true))
+        val d = WatchRegulator().decide(f.inputs(carbs = emptyList()))
+        assertThat(d.action).isEqualTo(WatchRegulator.Action.SetTbr(WatchRegulator.NEAR_PROFILE_PERCENT, WatchRegulator.RESUME_MINUTES))
+    }
+
+    @Test fun `a raise the phone left behind is not kept on the watch's account`() {
+        // What runs is not the watch's: the forecast alone decides whether it may stay, as before.
+        val f = aLittleAbove()
+        f.tbrs = listOf(TbrSegment(f.minutesAgo(5.0), percent = 150, durationMinutes = 30, byWatch = false))
+        val d = WatchRegulator().decide(f.inputs(carbs = emptyList()))
+        assertThat(d.holdText.orEmpty()).doesNotContain("дорабатывает")
+    }
+
     @Test fun `after his dose the watch still stops basal when glucose falls`() {
         val f = Fixture().apply { glucose(92.0, -4.0) }
         val d = WatchRegulator().decide(f.inputs(carbs = emptyList(), boluses = listOf(BolusRecord(f.minutesAgo(10.0), 2.0))))

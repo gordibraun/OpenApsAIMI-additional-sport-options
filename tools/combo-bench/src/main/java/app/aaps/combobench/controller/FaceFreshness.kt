@@ -20,7 +20,10 @@ object FaceFreshness {
     /** The two clocks may differ by a little; a figure stamped slightly in the future is still fresh. */
     const val CLOCK_TOLERANCE_MS = 3 * 60_000L
 
-    /** The phone books a bolus the moment the watch reports it; a loop run this soon after may still have missed it. */
+    /**
+     * The phone files a bolus when the watch's report of it arrives. When the watch does not know when that was (its own
+     * restart since), a loop run this soon after it learned of the bolus is taken to have missed it.
+     */
     const val PHONE_BOOKS_MS = 3_000L
 
     /**
@@ -31,10 +34,52 @@ object FaceFreshness {
      * the phone, or the watch's own forecast, can have counted it - and, for the phone, whether the report
      * has got through at all ([reportPending]). 12.11.2026: the face dropped a fresh bolus from IOB
      * whenever the phone's loop ran while it was still being delivered, and showed it again minutes later.
+     *
+     * Through is not yet filed: the phone files a reported bolus and only then says it has the report, so a figure is
+     * known to count the bolus once it was made after that word came ([phoneFiledAtEpochMs]). Until 11.12.2026 a figure
+     * three seconds younger than the watch's learning of the bolus was taken to count it; loop runs ten seconds after
+     * still had not, and the face's insulin dropped by the dose for a couple of minutes - 13:18 that day 3.1 to 2.7 U
+     * after a micro-dose of 0.4, 10.12 at 00:16 1.9 to 0.5 U after 1.4.
      */
-    fun bolusMissingFromFigure(learnedAtEpochMs: Long, figureAtEpochMs: Long, byPhone: Boolean, reportPending: Boolean): Boolean =
-        if (byPhone) reportPending || figureAtEpochMs < learnedAtEpochMs + PHONE_BOOKS_MS
+    fun bolusMissingFromFigure(
+        learnedAtEpochMs: Long, figureAtEpochMs: Long, byPhone: Boolean, reportPending: Boolean, phoneFiledAtEpochMs: Long? = null
+    ): Boolean =
+        if (byPhone) reportPending || figureAtEpochMs < (phoneFiledAtEpochMs ?: (learnedAtEpochMs + PHONE_BOOKS_MS))
         else figureAtEpochMs < learnedAtEpochMs
+
+    /**
+     * Whether the watch's own fresh figures stand on the face rather than the phone's: always while the watch stands in
+     * for the phone, and otherwise as long as the phone has not made newer ones. When the phone comes back, its first
+     * snapshots are those of its last run before it went - hours old, insulin and all. 11.12.2026 13:16 the face read
+     * 7.7 U for a quarter of a minute with 2.6 U on board, 07.12 at 19:13 the same 7.7 U for three minutes with 5.6 on
+     * board, and no carbohydrates at all, until the phone's first run.
+     */
+    fun ownStands(alone: Boolean, ownAtEpochMs: Long, phoneMadeAtEpochMs: Long?): Boolean =
+        alone || phoneMadeAtEpochMs == null || ownAtEpochMs > phoneMadeAtEpochMs
+
+    /** The phone's run gives its insulin activity every five minutes (RegulationSnapshot.insulinActivity). */
+    const val ACTIVITY_STEP_MS = 5 * 60_000L
+
+    /**
+     * The phone's insulin figure carried on to [nowEpochMs] by the run's own activity curve ([activity], units per minute,
+     * a value every [ACTIVITY_STEP_MS] from the run): less what has acted since - or more, where a stop of basal had
+     * left it below nothing. The figure used to stand whole however old it was: 09.12.2026 at 16:27 a run of 25 minutes
+     * before stood at 7.2 U, and the watch, taking over, showed 6.1 by the same insulin. Without a usable curve the
+     * figure stands as it is.
+     */
+    fun phoneIobNow(iobU: Double, madeAtEpochMs: Long, nowEpochMs: Long, activity: List<Double>): Double {
+        if (activity.isEmpty() || nowEpochMs <= madeAtEpochMs || activity.any { !it.isFinite() }) return iobU
+        var acted = 0.0
+        var at = madeAtEpochMs
+        var index = 0
+        while (at < nowEpochMs && index < activity.size) {
+            val minutes = minOf(ACTIVITY_STEP_MS, nowEpochMs - at) / 60_000.0
+            acted += activity[index] * minutes
+            at += ACTIVITY_STEP_MS
+            index++
+        }
+        return iobU - acted
+    }
 
     /** The phone samples its insulin curve every two and a half minutes (RegulationSnapshot.insulinRemaining). */
     const val CURVE_SAMPLE_MS = 150_000L

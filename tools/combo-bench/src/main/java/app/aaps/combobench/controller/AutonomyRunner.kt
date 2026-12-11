@@ -77,6 +77,15 @@ internal class AutonomyRunner(
         standing(awaitingReconciliation = false) == AutonomyPolicy.Standing.Alone
 
     /**
+     * Whether the newest reading is younger than [withinMs]. The tick stands in for a sensor gone quiet; with a reading
+     * this fresh it has nothing to look at - that reading has had its own turn, or is having it now.
+     */
+    fun readingCameWithin(withinMs: Long): Boolean {
+        val newest = store.readings().maxOfOrNull { it.atEpochMs } ?: return false
+        return nowEpochMs() - newest < withinMs
+    }
+
+    /**
      * Decide on the newest reading and act on the decision as far as the mode allows.
      *
      * With [rehearsal] the regulator is run whatever the standing and nothing is done or sent:
