@@ -360,7 +360,8 @@ internal class AutonomyRunner(
     }
 
     /** The dose for a meal the owner is about to eat, worked out here because the phone is away; see [WatchRegulator.adviseBolus]. */
-    fun adviseBolus(carbsG: Int, maxTenthsIU: Int): WatchRegulator.BolusAdvice = regulator.adviseBolus(inputs(nowEpochMs()), carbsG, maxTenthsIU)
+    fun adviseBolus(carbsG: Int, maxTenthsIU: Int, leaveOutCarbsAtEpochMs: Long? = null): WatchRegulator.BolusAdvice =
+        regulator.adviseBolus(inputs(nowEpochMs()), carbsG, maxTenthsIU, leaveOutCarbsAtEpochMs)
 
     /** A dose the owner typed in on the watch; see [WatchRegulator.adviseManualBolus]. */
     fun adviseManualBolus(tenthsIU: Int, maxTenthsIU: Int): WatchRegulator.BolusAdvice = regulator.adviseManualBolus(inputs(nowEpochMs()), tenthsIU, maxTenthsIU)
@@ -369,9 +370,9 @@ internal class AutonomyRunner(
      * Give the bolus the owner confirmed on the watch. The pump's own receipt comes back as a
      * pump event, which the watch records and the phone files when it is in touch.
      */
-    fun deliverOwnerBolus(tenthsIU: Int, maxBolusTenthsIU: Int?): ComboResult? {
+    fun deliverOwnerBolus(tenthsIU: Int, maxBolusTenthsIU: Int?, calculated: Boolean = false): ComboResult? {
         val held = heldPump() ?: return null
-        val own = policy.ownerBolus("owner-bolus-${UUID.randomUUID()}", tenthsIU, held, maxBolusTenthsIU)
+        val own = policy.ownerBolus("owner-bolus-${UUID.randomUUID()}", tenthsIU, held, maxBolusTenthsIU, calculated)
         beforePumpSession()
         ownCommandInFlight = true
         return try {

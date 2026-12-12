@@ -145,7 +145,13 @@ data class ComboCommand(
     val bolusTenthsIU: Int? = null,
     val bolusKind: BolusKind? = null,
     /** For [CommandKind.SET_BASAL_PROFILE]: the 24 hourly rates from midnight, in 0.001 U/h. */
-    val basalProfileFactors: List<Int>? = null
+    val basalProfileFactors: List<Int>? = null,
+    /**
+     * For a [BolusKind.NORMAL] bolus: the amount came out of a calculation that took the insulin on board as it
+     * knew it, so a bolus the pump's history shows that the calculation did not hold stops it (see the
+     * executor's UncountedBolus). A dose the owner typed in himself goes without it. Absent means no.
+     */
+    val calculated: Boolean? = null
 ) {
 
     fun toJson(): JSONObject = JSONObject()
@@ -163,6 +169,7 @@ data class ComboCommand(
             bolusTenthsIU?.let { put("bolusTenthsIU", it) }
             bolusKind?.let { put("bolusKind", it.name) }
             basalProfileFactors?.let { factors -> put("basalProfileFactors", JSONArray().apply { factors.forEach { put(it) } }) }
+            calculated?.let { put("calculated", it) }
         }
 
     companion object {
@@ -179,7 +186,8 @@ data class ComboCommand(
             force100Percent = if (json.has("force100Percent")) json.getBoolean("force100Percent") else null,
             bolusTenthsIU = json.optIntOrNull("bolusTenthsIU"),
             bolusKind = if (json.has("bolusKind")) BolusKind.valueOf(json.getString("bolusKind")) else null,
-            basalProfileFactors = json.optJSONArray("basalProfileFactors")?.let { array -> List(array.length()) { array.getInt(it) } }
+            basalProfileFactors = json.optJSONArray("basalProfileFactors")?.let { array -> List(array.length()) { array.getInt(it) } },
+            calculated = if (json.has("calculated")) json.getBoolean("calculated") else null
         )
     }
 }

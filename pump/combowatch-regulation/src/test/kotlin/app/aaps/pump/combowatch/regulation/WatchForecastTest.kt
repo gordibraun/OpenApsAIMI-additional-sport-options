@@ -210,4 +210,17 @@ class WatchForecastTest {
         assertThat(cob(counted.copy(watchCarbsOnFile = listOf(entered.atEpochMs)))).isWithin(1.5).of(30.0)
         assertThat(cob(counted)).isGreaterThan(55.0)
     }
+
+    @Test fun `a bolus the watch learned of after the snapshot counts, however long before it was given`() {
+        // 12.12.2026: 1.8 U on the pump's buttons at 12:40, read by the watch only at 13:00; every figure of the
+        // phone's made in between went without it.
+        val f = Fixture().glucose(170.0)
+        f.snapshot = f.snapshot(ageMinutes = 5.0)
+        val nothing = forecast(f).iobNowU()
+        f.boluses = listOf(BolusRecord(f.minutesAgo(20.0), 1.8, learnedAtEpochMs = f.minutesAgo(0.5)))
+        assertThat(forecast(f).iobNowU() - nothing).isGreaterThan(1.0)
+        // Learned before the snapshot was made, it is in the phone's figure already and is not counted twice.
+        f.boluses = listOf(BolusRecord(f.minutesAgo(20.0), 1.8, learnedAtEpochMs = f.minutesAgo(15.0)))
+        assertThat(forecast(f).iobNowU()).isWithin(1e-9).of(nothing)
+    }
 }

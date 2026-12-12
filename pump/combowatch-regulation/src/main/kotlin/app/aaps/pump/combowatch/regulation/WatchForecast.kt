@@ -84,8 +84,14 @@ internal class WatchForecast(
         // The curve is asked for as far as it reaches and no further: what lies beyond the phone's
         // eight hours of it has all acted, so a dose older than four hours still has its tail
         // counted, and one older than the curve nothing.
+        //
+        // Nor does a snapshot know a bolus the watch learned of after it was made, however much earlier it was
+        // given: the phone hears of the pump's boluses only from the watch. One given with the pump's buttons
+        // while the watch had no reason to connect is read at the next connection - the 1.8 U of 12:40 on
+        // 12.12.2026 at 13:00 - and every figure of the phone's made in between went without it.
         for (bolus in delivery.boluses) {
-            if (bolus.atEpochMs <= snapshot.madeAtEpochMs - CLOCK_TOLERANCE_MS || bolus.atEpochMs > nowEpochMs) continue
+            val snapshotMissedIt = bolus.atEpochMs > snapshot.madeAtEpochMs - CLOCK_TOLERANCE_MS || bolus.learnedAtEpochMs > snapshot.madeAtEpochMs
+            if (!snapshotMissedIt || bolus.atEpochMs > nowEpochMs) continue
             val stepsAgo = ((nowEpochMs - bolus.atEpochMs) / 300_000.0).roundToInt().coerceAtLeast(0)
             if (stepsAgo >= reach) continue
             add(action.effectsPer5Minutes(bolus.units, 0.0, 0, minOf(stepsAgo + STEPS, reach)), stepsAgo)

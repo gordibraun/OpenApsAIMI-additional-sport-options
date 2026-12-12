@@ -20,29 +20,45 @@ import java.util.Locale
  * delivers the microbolus. So the check stands here, between the connection's reading of the history and the
  * delivery.
  *
- * Only ever takes insulin away, and only the loop's own: a dose the owner asked for himself is his to give.
- * Whoever worked the microbolus out - the phone, or the watch on its own - hears of the bolus in the same answer
- * and counts it the next time.
+ * Nor a dose the watch worked out for a meal ([calculated]). 12.12.2026, 13:00, the phone away: 6 g entered on
+ * the watch, and the watch's calculation took off the insulin on board as it knew it - 0.6 U. The owner had given
+ * 1.8 U with the pump's buttons at 12:40, and the watch had not been in touch with the pump since 12:33; the
+ * history showed the 1.8 U at the connection that then gave 3.3 U on top of it. Glucose fell from 174 to 80 by
+ * 14:40, with basal stopped for two hours and 11 g eaten on the way. Such a dose is stopped like the microbolus,
+ * and the watch works it out again with the bolus counted.
+ *
+ * Only ever takes insulin away. A dose the owner typed in himself is his to give, whatever the history shows.
+ * Whoever worked the amount out - the phone, or the watch on its own - hears of the bolus in the same answer and
+ * counts it the next time.
  */
 object UncountedBolus {
 
     /**
      * @param historyAtConnect the boluses the pump's history showed when this command's connection was made:
      *   by the driver's own bookkeeping, boluses nobody had been told of until now
+     * @param calculated the amount of a [BolusKind.NORMAL] bolus came out of a calculation (see ComboCommand.calculated)
      * @return why this bolus is not given, for the answer to the command; null when nothing stands in its way
      */
-    fun withhold(kind: BolusKind?, historyAtConnect: List<BolusReceipt>): String? {
-        if (kind != BolusKind.SMB || historyAtConnect.isEmpty()) return null
+    fun withhold(kind: BolusKind?, historyAtConnect: List<BolusReceipt>, calculated: Boolean = false): String? {
+        if (historyAtConnect.isEmpty()) return null
+        val prefix = when {
+            kind == BolusKind.SMB                   -> PREFIX
+            kind == BolusKind.NORMAL && calculated -> DOSE_PREFIX
+            else                                    -> return null
+        }
         val found = historyAtConnect.sortedBy { it.timestampEpochMs }
         val clock = SimpleDateFormat("HH:mm", Locale.US)
         fun units(tenthsIU: Int) = String.format(Locale.US, "%.1f", tenthsIU / 10.0).replace('.', ',')
         return if (found.size == 1)
-            "$PREFIX: на помпе в ${clock.format(Date(found[0].timestampEpochMs))} введён болюс ${units(found[0].tenthsIU)} ЕД, которого не было в расчёте"
+            "$prefix: на помпе в ${clock.format(Date(found[0].timestampEpochMs))} введён болюс ${units(found[0].tenthsIU)} ЕД, которого не было в расчёте"
         else
-            "$PREFIX: на помпе введены болюсы, которых не было в расчёте — " +
+            "$prefix: на помпе введены болюсы, которых не было в расчёте — " +
                 found.joinToString(", ") { "${units(it.tenthsIU)} ЕД в ${clock.format(Date(it.timestampEpochMs))}" }
     }
 
-    /** How the reason begins; what reads the answer can tell this refusal from a pump that failed. */
+    /** How the reason begins for a microbolus; what reads the answer can tell this refusal from a pump that failed. */
     const val PREFIX = "микродоза не подана"
+
+    /** How the reason begins for a dose worked out for a meal; see [withhold]. */
+    const val DOSE_PREFIX = "доза не подана"
 }

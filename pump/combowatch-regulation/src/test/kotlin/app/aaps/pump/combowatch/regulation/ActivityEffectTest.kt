@@ -3,7 +3,7 @@ package app.aaps.pump.combowatch.regulation
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.Test
 
-/** The watch treats a walk or a sport session the way the phone's Activity v2 does. */
+/** The watch treats a sport session the way the phone's Activity v2 does; a walk it leaves out (12.12.2026). */
 class ActivityEffectTest {
 
     private val now = 1_800_000_000_000L
@@ -60,5 +60,14 @@ class ActivityEffectTest {
         val later = ActivityRecord(now + minutes(7 * 60), 30, "WALK")
         assertThat(ActivityEffect.current(listOf(old, running, later), now)).isEqualTo(running)
         assertThat(ActivityEffect.current(listOf(old), now)).isNull()
+    }
+
+    @Test fun `a walk is never the activity that counts - walking is part of the day`() {
+        val walk = ActivityRecord(now - minutes(10), 50, "WALK")
+        assertThat(ActivityEffect.current(listOf(walk), now)).isNull()
+        assertThat(ActivityEffect.current(listOf(ActivityRecord(now + minutes(20), 30, "WALK")), now)).isNull()
+        // Nor does a walk after a sport session hide the session's tail.
+        val sport = ActivityRecord(now - minutes(100), 50, "SPORT")
+        assertThat(ActivityEffect.current(listOf(sport, walk), now)).isEqualTo(sport)
     }
 }

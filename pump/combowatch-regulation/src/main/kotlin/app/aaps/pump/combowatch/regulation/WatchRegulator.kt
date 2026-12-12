@@ -181,6 +181,9 @@ class WatchRegulator {
      * The ratio, the sensitivity and the target are those of the hour the meal is eaten in, from the
      * phone's schedule for the day (01.12.2026; see [Coefficients.forMeal]); from a phone that sends
      * no schedule, the last run's, as before.
+     *
+     * The carbohydrates on board it adds insulin for are only those an earlier calculation on the watch
+     * counted (12.12.2026; see [OwnCarbs.stillCounted]); the insulin on board is all of it.
      */
     class BolusAdvice(
         val carbsG: Int,
@@ -201,7 +204,11 @@ class WatchRegulator {
         val refusal: String? = null
     )
 
-    fun adviseBolus(inputs: Inputs, carbsG: Int, maxTenthsIU: Int): BolusAdvice {
+    /**
+     * @param leaveOutCarbsAtEpochMs the meal is being worked out again after it was written down (the pump showed a
+     *   bolus the first calculation had not counted): its own record is not counted as carbohydrates on board too
+     */
+    fun adviseBolus(inputs: Inputs, carbsG: Int, maxTenthsIU: Int, leaveOutCarbsAtEpochMs: Long? = null): BolusAdvice {
         val now = inputs.nowEpochMs
         fun none(why: String) = BolusAdvice(carbsG, 0.0, null, 0.0, 0.0, 0.0, 0.0, 0.0, 0, null, emptyList(), why)
         val snapshot = inputs.snapshot ?: return none("телефон не оставил данных для расчёта")
@@ -215,11 +222,11 @@ class WatchRegulator {
         val fresh = GlucoseTrend.from(inputs.readings, now)?.takeIf { (now - it.atEpochMs) / 60_000.0 <= BOLUS_MAX_READING_AGE_MINUTES }
         val trend = fresh ?: GlucoseTrend(snapshot.targetMgdl, now, 0.0, 0.0, 0.0, known = false, fallPerHour = null)
         fun basalAt(epochMs: Long): Double = inputs.pumpBasalUph.getOrNull(inputs.hourOfDay(epochMs)) ?: 0.0
-        // Only insulin and carbohydrates on board are read off this forecast; neither depends on the coefficients.
+        // Only insulin on board is read off this forecast; it does not depend on the coefficients.
         val forecast = runCatching { WatchForecast(snapshot, trend, inputs.delivery, ::basalAt, now, Coefficients.at(snapshot, now, inputs.hourOfDay)) }.getOrNull()
             ?: return none("прогноз не построился")
         val iob = forecast.iobNowU()
-        val cob = forecast.cobNowG
+        val cob = OwnCarbs.stillCounted(inputs.delivery.carbs, now, leaveOutCarbsAtEpochMs)
         // The ratio, the sensitivity and the target of the hour the meal is eaten in, as the phone's wizard takes them.
         val meal = Coefficients.forMeal(snapshot, now, inputs.hourOfDay)
         val carbsU = carbsG / meal.carbRatioGPerU
@@ -328,17 +335,13 @@ class WatchRegulator {
             else min(trend.delta, trend.shortAvgDelta) <= -FAST_FALL_PER_5_MIN || (trend.fallPerHour ?: 0.0) >= FAST_FALL_PER_HOUR
             )
 
-        // A walk is set aside while glucose is already high and still rising (owner's word, 29.11.2026; see
-        // WalkWhenHigh): neither the forecast, nor the basal cap, nor the hold on corrections counts it then.
-        val activityEntered = ActivityEffect.current(inputs.delivery.activities, now)
-        val walkSetAside = activityEntered != null &&
-            app.aaps.core.objects.activity.WalkWhenHigh.setAside(activityEntered.mode, bg, trend.delta.takeIf { trend.known })
-        val activity = activityEntered.takeUnless { walkSetAside }
-        val delivery = if (walkSetAside) inputs.delivery.without(checkNotNull(activityEntered)) else inputs.delivery
+        // Sport only: a walk is part of the day, not a load, and holds no insulin back (the owner, 04.11 and
+        // 12.12.2026; see ActivityEffect.current).
+        val activity = ActivityEffect.current(inputs.delivery.activities, now)
 
         val forecast = snapshot
             ?.takeIf { WatchForecast.usable(it, now) }
-            ?.let { runCatching { WatchForecast(it, trend, delivery, ::basalAt, now, checkNotNull(coefficients)) }.getOrNull() }
+            ?.let { runCatching { WatchForecast(it, trend, inputs.delivery, ::basalAt, now, checkNotNull(coefficients)) }.getOrNull() }
         // Insulin on board for the phone's first-stage guard: the last run's figure while that run is the
         // present, the forecast's own once it is hours old.
         val iobForGuard = if (coefficients?.fromSchedule == true) forecast?.let { runCatching { it.iobNowU() }.getOrNull() } ?: 0.0
@@ -659,8 +662,6 @@ class WatchRegulator {
                 ),
             )
         }
-        if (walkSetAside)
-            text += " · прогулка не в счёт: сахар от ${app.aaps.core.objects.activity.WalkWhenHigh.HIGH_MGDL.toInt()} и растёт"
         return Decision(
             action, rule, wantedPercent, text, carbsHint, trend, forecastMin, forecastEnd, atProfile, asRunning, hold,
             iobNowU,

@@ -147,6 +147,17 @@ class AutonomyStoreTest {
         store.addCarbs(app.aaps.pump.combowatch.regulation.CarbsRecord(now, 10))
         assertEquals(listOf(25, 10), store.carbs().map { it.grams })
         assertEquals(2, store.delivery().carbs.size)
+        // Written without a food or a calculation, they read back as before 12.12.2026: balanced, not counted.
+        assertEquals(listOf(null, null), store.carbs().map { it.foodType })
+        assertEquals(listOf(false, false), store.carbs().map { it.counted })
+    }
+
+    @Test fun carbsKeepTheirFoodAndWhetherACalculationOnTheWatchCountedThem() {
+        store.addCarbs(app.aaps.pump.combowatch.regulation.CarbsRecord(now - 60_000L, 30, foodType = "slow", counted = true))
+        store.addCarbs(app.aaps.pump.combowatch.regulation.CarbsRecord(now, 19, foodType = "fast"))
+        assertEquals(listOf("slow", "fast"), store.carbs().map { it.foodType })
+        assertEquals(listOf(true, false), store.carbs().map { it.counted })
+        assertEquals(listOf(true, false), store.delivery().carbs.map { it.counted })
     }
 
     @Test fun forecastsMadeAreKeptForThreeHoursOncePerMomentAndSource() {

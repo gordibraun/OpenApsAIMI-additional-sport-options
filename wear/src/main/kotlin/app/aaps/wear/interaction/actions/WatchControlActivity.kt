@@ -46,7 +46,11 @@ class WatchControlActivity : DaggerActivity() {
     @Inject lateinit var sp: SP
     private val handler = Handler(Looper.getMainLooper())
     private var amount = 0
-    private var mode = "WALK"
+    /**
+     * Sport only: a walk is part of the day, not a load, and is not entered (the owner, 04.11 and 12.12.2026, after
+     * three walks entered here held his insulin back for two hours each; «Прогулка» was this form's first choice).
+     */
+    private val mode = "SPORT"
     private var duration = 30
     private var start = 0
     private var carbType = "fast"
@@ -126,7 +130,7 @@ class WatchControlActivity : DaggerActivity() {
         compactForm = compact
         closesForDose = kind != "ACTIVITY"
         root.addView(TextView(this).apply {
-            text = when (kind) { "INSULIN" -> "Инсулин"; "ACTIVITY" -> "Нагрузка"; else -> "Углеводы" }
+            text = when (kind) { "INSULIN" -> "Инсулин"; "ACTIVITY" -> "Спорт"; else -> "Углеводы" }
             textSize = if (compact) 14f else 18f; setTextColor(android.graphics.Color.WHITE); gravity = Gravity.CENTER
         }, if (compact) LinearLayout.LayoutParams(-1, dp(18)) else LinearLayout.LayoutParams(-1, -2))
         // The dose confirmed a moment ago: sent, delivered, failed. Its answer no longer takes the
@@ -183,7 +187,6 @@ class WatchControlActivity : DaggerActivity() {
         // Heard for as long as the form lives, not only while it is in front: the dose is confirmed on another screen.
         DeliveryStatus.addListener(deliveryListener)
         if (kind == "ACTIVITY") {
-            choices("Режим", listOf("Прогулка", "Спорт")) { mode = if (it == 0) "WALK" else "SPORT" }
             choices("Длительность", listOf("30 мин", "50 мин", "90 мин")) { duration = listOf(30, 50, 90)[it] }
             choices("Начало", listOf("Сейчас", "Через 20 мин", "Через 30 мин", "Через 50 мин", "Через 60 мин")) { start = listOf(0, 20, 30, 50, 60)[it] }
             choices("Если нужны углеводы", listOf("Быстрые", "Обычные")) { carbType = if (it == 0) "fast" else "balanced" }
@@ -364,7 +367,7 @@ class WatchControlActivity : DaggerActivity() {
                                     handler.removeCallbacks(fallback)
                                     val startAt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(System.currentTimeMillis() + start * 60_000L))
                                     showRecorded(
-                                        "Записано: ${if (mode == "WALK") "прогулка" else "спорт"} $duration мин",
+                                        "Записано: спорт $duration мин",
                                         "с $startAt" + (if (start > 0) " (через $start мин)" else "") + ". Телефон запишет при связи"
                                     )
                                     handler.postDelayed({ finish() }, RECORDED_SHOWN_MS)

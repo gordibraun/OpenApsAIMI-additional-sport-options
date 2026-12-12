@@ -69,6 +69,17 @@ class RegulationSnapshotJsonTest {
         assertEquals(null, app.aaps.pump.combowatch.protocol.ComboCommand.fromJson(org.json.JSONObject(tbr.toJson().toString())).basalProfileFactors)
     }
 
+    @Test fun `a dose worked out for a meal says so on its way to the pump, and a command without the mark reads as typed in`() {
+        val meal = app.aaps.pump.combowatch.protocol.ComboCommand(
+            "m1", 7L, app.aaps.pump.combowatch.protocol.CommandKind.DELIVER_BOLUS, 1_000L, 2_000L,
+            bolusTenthsIU = 33, bolusKind = app.aaps.pump.combowatch.protocol.BolusKind.NORMAL, calculated = true
+        )
+        assertEquals(true, app.aaps.pump.combowatch.protocol.ComboCommand.fromJson(org.json.JSONObject(meal.toJson().toString())).calculated)
+        val typed = meal.copy(id = "m2", calculated = null)
+        assertEquals(false, typed.toJson().has("calculated"))
+        assertEquals(null, app.aaps.pump.combowatch.protocol.ComboCommand.fromJson(org.json.JSONObject(typed.toJson().toString())).calculated)
+    }
+
     @Test fun `a watch says what it can do in its heartbeat, and an older one says nothing`() {
         fun beat(capabilities: List<String>?) = app.aaps.pump.combowatch.protocol.WatchHeartbeat(
             atEpochMs = 1L, leaseGeneration = 7L, leaseLive = true, executorBusy = false, awaitingReconciliation = false,

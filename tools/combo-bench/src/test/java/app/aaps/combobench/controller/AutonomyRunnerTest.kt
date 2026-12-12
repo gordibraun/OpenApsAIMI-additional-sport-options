@@ -177,6 +177,46 @@ class AutonomyRunnerTest {
         assertFalse(store.delivery().boluses.single().smb)
     }
 
+    @Test fun aMealDoseHeldBackForABolusOnThePumpIsWorkedOutAgainWithThatBolusOnBoard() {
+        // 12.12.2026 13:00: 3.3 U for 6 g worked out on the watch went in on top of 1.8 U from the pump's buttons at
+        // 12:40, which the watch had not read: it had not been in touch with the pump since 12:33.
+        phoneLeft()
+        store.setMode(AutonomyPolicy.Mode.ACTIVE)
+        glucose(169.0, 0.0)
+        val first = runner.adviseBolus(6, 70)
+        assertTrue(first.tenthsIU > 10)
+        // Given before the phone's last figure was made; the watch learns of it only at the connection for the dose.
+        val onThePump = BolusReceipt(973001, now - minutes(20), 18)
+        pumpAnswers = { command ->
+            if (command.kind == CommandKind.DELIVER_BOLUS) {
+                store.onPumpEvent(
+                    PumpEvent(0, PumpEvent.Type.BOLUS_INFUSED, onThePump.timestampEpochMs, bolusId = onThePump.bolusId, bolusTenthsIU = onThePump.tenthsIU, bolusKind = BolusKind.NORMAL),
+                    runner.ownCommandInFlight
+                )
+                PumpSession.SessionResult.Failed(UncountedBolus.withhold(command.bolusKind, listOf(onThePump), calculated = command.calculated == true)!!)
+            } else PumpSession.SessionResult.Done(null)
+        }
+
+        val result = runner.deliverOwnerBolus(first.tenthsIU, 70, calculated = true)!!
+
+        assertEquals(Outcome.FAILED, result.outcome)
+        assertTrue(result.reason, result.reason!!.startsWith(UncountedBolus.DOSE_PREFIX))
+        assertEquals(true, sent.last { it.kind == CommandKind.DELIVER_BOLUS }.calculated)
+        // Worked out again, the 1.8 U is on board (as far as the watch's four hours of forecast reach): little more
+        // is needed for 6 g at 169.
+        val again = runner.adviseBolus(6, 70)
+        assertTrue("${again.iobU} after ${first.iobU}", again.iobU > first.iobU + 1.0)
+        assertTrue("${again.tenthsIU} after ${first.tenthsIU}", again.tenthsIU <= first.tenthsIU / 4)
+    }
+
+    @Test fun aDoseTheOwnerTypedInGoesWithoutTheMark() {
+        phoneLeft()
+        store.setMode(AutonomyPolicy.Mode.ACTIVE)
+        pumpAnswers = { command -> PumpSession.SessionResult.Done(null, bolus = BolusReceipt(7, now, command.bolusTenthsIU!!)) }
+        assertEquals(Outcome.DONE, runner.deliverOwnerBolus(10, 70)!!.outcome)
+        assertNull(sent.last { it.kind == CommandKind.DELIVER_BOLUS }.calculated)
+    }
+
     @Test fun whileThePhoneIsInChargeNothingIsComputedAtAll() {
         phoneLeft(silentMinutes = 3)
         store.setMode(AutonomyPolicy.Mode.ACTIVE)

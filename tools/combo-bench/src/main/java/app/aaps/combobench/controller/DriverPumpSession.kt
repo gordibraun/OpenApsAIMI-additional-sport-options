@@ -190,8 +190,9 @@ internal class DriverPumpSession(
                     "pump is ${pump.stateFlow.value::class.simpleName}, not ready for a bolus", snapshot(pump, connected)
                 )
             // What the pump's history added when this connection was made is a bolus nobody had counted - given
-            // with the pump's own buttons, as a rule. The loop's microbolus is not given on top of it.
-            UncountedBolus.withhold(command.bolusKind, bolusesSeen())?.let { why ->
+            // with the pump's own buttons, as a rule. The loop's microbolus is not given on top of it, nor a dose
+            // worked out for a meal without it.
+            UncountedBolus.withhold(command.bolusKind, bolusesSeen(), calculated = command.calculated == true)?.let { why ->
                 record.phase("BOLUS_WITHHELD", JSONObject().put("uncounted", bolusesSeen().size))
                 return@withPump PumpSession.SessionResult.Failed(why, snapshot(pump, connected))
             }

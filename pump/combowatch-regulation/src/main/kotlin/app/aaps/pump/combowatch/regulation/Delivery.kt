@@ -1,5 +1,6 @@
 package app.aaps.pump.combowatch.regulation
 
+import app.aaps.plugins.aps.openAPSAIMI.pkpd.CarbAbsorptionModel
 import app.aaps.pump.combowatch.protocol.RegulationSnapshot
 import kotlin.math.min
 
@@ -36,7 +37,18 @@ data class BolusRecord(
 )
 
 /** Carbohydrates the owner entered on the watch. */
-data class CarbsRecord(val atEpochMs: Long, val grams: Int)
+data class CarbsRecord(
+    val atEpochMs: Long,
+    val grams: Int,
+    /** fast, balanced or slow, as the owner chose; null for a record from before this was kept, read as balanced. */
+    val foodType: String? = null,
+    /**
+     * Entered through the watch's own dose calculation, which took them against the insulin on board - dosed for,
+     * or covered by insulin already there. False for carbohydrates written down alone: eaten for a low, or because
+     * the loop asked for them. See [OwnCarbs.stillCounted].
+     */
+    val counted: Boolean = false
+)
 
 /**
  * Which of the carbohydrates entered on this watch are to be counted on top of the phone's figure in a snapshot,
@@ -63,6 +75,24 @@ object OwnCarbs {
         val onFile = snapshot.watchCarbsOnFile?.toHashSet()
         return own.filter { it.atEpochMs > snapshot.madeAtEpochMs - clockToleranceMs && (onFile == null || it.atEpochMs !in onFile) }
     }
+
+    /**
+     * The carbohydrates still on board that a dose worked out on the watch adds insulin for: those an earlier
+     * calculation on the watch took against the insulin on board ([CarbsRecord.counted]), each absorbed by its own
+     * kind of food and its own time. Insulin on board comes off every such dose; carbohydrates it was counted
+     * against are put back, so that a second helping is not starved by the bolus of the first.
+     *
+     * Nothing else. Not the phone's figure: 12.12.2026, 13:00, the phone away, the watch added 2.1 U for "15 g on
+     * board" - the phone's number of 12:36, taken on by the watch for 24 minutes as if it were a meal just eaten, while
+     * the phone itself was down to 5 g by then; and it was mostly 19 g eaten at 10:59 to stop a fall during a walk,
+     * long absorbed. Nor carbohydrates written down alone: eaten for a low, or because the loop asked for them, they
+     * were meant to raise glucose, and what they did is in glucose already.
+     *
+     * @param leaveOutAtEpochMs a record not to count: the meal being worked out again, already written down
+     */
+    fun stillCounted(own: List<CarbsRecord>, nowEpochMs: Long, leaveOutAtEpochMs: Long? = null): Double = own
+        .filter { it.counted && it.atEpochMs <= nowEpochMs && it.atEpochMs != leaveOutAtEpochMs }
+        .sumOf { it.grams * CarbAbsorptionModel.remainingFraction((nowEpochMs - it.atEpochMs) / 60_000.0, it.foodType, delta = 0.0) }
 }
 
 /**

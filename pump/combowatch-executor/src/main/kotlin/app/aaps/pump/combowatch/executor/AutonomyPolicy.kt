@@ -81,8 +81,11 @@ class AutonomyPolicy(private val nowEpochMs: () -> Long) {
      * the regulator never gives insulin - but the owner's, carried out under the watch's own lease,
      * with the owner's bolus limit from the phone's last lease on it so that the gate holds the
      * watch to the same limit the phone would.
+     *
+     * @param calculated the amount is the watch's calculation for a meal, not a figure the owner typed in: a bolus
+     *   the pump's history shows and the calculation did not hold stops it (see [UncountedBolus])
      */
-    fun ownerBolus(id: String, tenthsIU: Int, heldPump: String, maxBolusTenthsIU: Int?): OwnCommand {
+    fun ownerBolus(id: String, tenthsIU: Int, heldPump: String, maxBolusTenthsIU: Int?, calculated: Boolean = false): OwnCommand {
         require(tenthsIU >= 1) { "a bolus of $tenthsIU tenths is not a deliverable amount" }
         val now = nowEpochMs()
         val lease = ControlLease(
@@ -92,7 +95,7 @@ class AutonomyPolicy(private val nowEpochMs: () -> Long) {
         val command = ComboCommand(
             id = id, leaseGeneration = OWN_GENERATION, kind = CommandKind.DELIVER_BOLUS,
             issuedAtEpochMs = now, expiresAtEpochMs = now + OWNER_BOLUS_VALID_MS,
-            bolusTenthsIU = tenthsIU, bolusKind = BolusKind.NORMAL
+            bolusTenthsIU = tenthsIU, bolusKind = BolusKind.NORMAL, calculated = calculated.takeIf { it }
         )
         return OwnCommand(command, lease)
     }

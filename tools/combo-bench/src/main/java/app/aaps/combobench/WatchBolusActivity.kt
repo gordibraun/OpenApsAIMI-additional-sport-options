@@ -239,17 +239,26 @@ class WatchBolusActivity : Activity() {
         val type = foodType
         android.util.Log.i("WatchBolus", "confirmed: ${units(tenths)} U, $grams g (manual=$manual)")
         worker.execute {
-            val result = runCatching { ControllerHost.get(this).deliverOwnerBolus(grams, type, tenths) }
+            val result = runCatching { ControllerHost.get(this).deliverOwnerBolus(grams, type, tenths, calculated = !manual) }
             main.post {
                 delivering = false
                 val text = result.fold(
-                    onSuccess = { r ->
+                    onSuccess = { given ->
+                        val r = given.result
+                        // The pump showed a bolus the calculation had not counted: the meal was worked out again
+                        // with it (12.12.2026), and the screen shows that arithmetic in place of the first.
+                        val found = given.withheld
+                        given.recalculated?.takeIf { it.refusal == null }?.let { this@WatchBolusActivity.advice = it }
                         when {
-                            tenths == 0            -> "Записано: $grams г без инсулина"
-                            r == null              -> if (grams > 0) "Помпа не привязана; углеводы записаны" else "Помпа не привязана"
-                            r.outcome == Outcome.DONE -> "Подано ${units(r.bolus?.tenthsIU ?: tenths)} ЕД" + if (grams > 0) ", $grams г записаны" else ""
+                            tenths == 0               -> "Записано: $grams г без инсулина"
+                            found != null && given.givenTenths == 0 ->
+                                "Не подано: $found. " + (given.recalculated?.refusal?.let { "Пересчитать не вышло: $it." } ?: "С ним инсулин не нужен.") +
+                                    " $grams г записаны"
+                            r == null                 -> if (grams > 0) "Помпа не привязана; углеводы записаны" else "Помпа не привязана"
+                            r.outcome == Outcome.DONE -> "Подано ${units(r.bolus?.tenthsIU ?: given.givenTenths)} ЕД" +
+                                (if (found != null) " вместо ${units(tenths)}: $found" else "") + if (grams > 0) ", $grams г записаны" else ""
                             r.outcome == Outcome.UNKNOWN -> "Исход не выяснен: часы сверятся с помпой при следующем чтении. Болюс не повторять!"
-                            else                   -> "Не подано (${r.outcome}): ${r.reason}." + if (grams > 0) " Углеводы записаны" else ""
+                            else                      -> "Не подано (${r.outcome}): ${r.reason}." + if (grams > 0) " Углеводы записаны" else ""
                         }
                     },
                     onFailure = { "Ошибка: ${it.message ?: it.javaClass.simpleName}" }

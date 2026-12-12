@@ -31,6 +31,7 @@ import app.aaps.pump.combowatch.protocol.PumpEvent
 import app.aaps.pump.combowatch.protocol.PumpSnapshot
 import app.aaps.pump.combowatch.protocol.RegulationSnapshot
 import app.aaps.pump.combowatch.protocol.WatchHeartbeat
+import app.aaps.pump.combowatch.executor.UncountedBolus
 import app.aaps.pump.combowatch.regulation.ActivityEffect
 import app.aaps.pump.combowatch.regulation.ActivityRecord
 import app.aaps.pump.combowatch.regulation.CarbsNeeded
@@ -825,16 +826,17 @@ internal class ControllerHost private constructor(context: Context) {
         val current = detector.session
         if (current == null || kotlin.math.abs(current.startEpochMs - startEpochMs) > 60_000L) return@synchronized
         when (answer) {
-            "NONE" -> {
+            // «Прогулка» from a notice posted before 12.12.2026 is «не нагрузка» now: a walk holds no insulin back.
+            "NONE", "WALK" -> {
                 detector.decline(System.currentTimeMillis())
                 autonomy.removeActivity(current.startEpochMs)
                 outbox.append(PumpEvent(0, PumpEvent.Type.ACTIVITY_CANCELLED, current.startEpochMs, pumpSerial = heldPump(), note = "не нагрузка"))
-                autonomy.addToJournal(JSONObject().put("at", System.currentTimeMillis()).put("action", "SENSING").put("text", "Хозяин ответил: не нагрузка; запись с ${clock(current.startEpochMs)} снята").put("mode", autonomy.mode().name))
+                autonomy.addToJournal(JSONObject().put("at", System.currentTimeMillis()).put("action", "SENSING").put("text", "Хозяин ответил: ${if (answer == "WALK") "прогулка — это не нагрузка" else "не нагрузка"}; запись с ${clock(current.startEpochMs)} снята").put("mode", autonomy.mode().name))
                 runCatching { context.getSystemService(android.app.NotificationManager::class.java).cancel(ACTIVITY_NOTIFICATION_ID) }
                 sendEvents()
                 refreshFace()
             }
-            "SPORT", "WALK" -> {
+            "SPORT" -> {
                 // The owner's word is what makes a sensed session count (04.11.2026: walking is part of the day, not a load).
                 detector.confirm(answer)
                 val record = ActivityRecord(current.startEpochMs, current.durationMinutes, current.mode)
@@ -860,8 +862,10 @@ internal class ControllerHost private constructor(context: Context) {
                 // What the watch senses is a proposal: nothing changes the doses until the owner answers
                 // (04.11.2026, the owner: walking is part of the day, not a load; it may go into the
                 // analytics, but not into the doses without my word). The session is still followed and
-                // written down for the analytics; answered «спорт» or «прогулка», it is applied with its real length.
+                // written down for the analytics; answered «спорт», it is applied with its real length. A walk is not
+                // even asked about (12.12.2026, the owner: walks are not to count at all); it is only written down.
                 is ActivityDetector.Signal.Started  -> {
+                    if (signal.mode != "SPORT") return@forEach
                     val record = ActivityRecord(signal.startEpochMs, signal.durationMinutes, signal.mode)
                     val text = "Похоже на нагрузку: ${ActivityEffect.name(record.mode)} с ${clock(record.startEpochMs)} (${signal.why}). " +
                         "Дозы не меняются, пока хозяин не ответит на часах"
@@ -873,6 +877,7 @@ internal class ControllerHost private constructor(context: Context) {
                 is ActivityDetector.Signal.Extended -> {
                     val current = detector.session ?: return@forEach
                     if (!current.confirmed) return@forEach
+                    if (current.mode != "SPORT") { dropWalk(current.startEpochMs); return@forEach }
                     val record = ActivityRecord(signal.startEpochMs, signal.durationMinutes, current.mode)
                     autonomy.addActivity(record)
                     outbox.append(PumpEvent(0, PumpEvent.Type.ACTIVITY, record.startEpochMs, pumpSerial = heldPump(), activityMode = record.mode, activityDurationMinutes = record.durationMinutes, activityStartOffsetMinutes = 0))
@@ -884,6 +889,7 @@ internal class ControllerHost private constructor(context: Context) {
                     val profile = detector.profile(record.startEpochMs, record.activeEndEpochMs)
                     val stepsPerMin = detector.stepsPerMinute(record.startEpochMs, record.activeEndEpochMs)
                     rememberSensedSession(record, current.confirmed, profile, stepsPerMin)
+                    if (current.mode != "SPORT") { dropWalk(current.startEpochMs); return@forEach }
                     if (!current.confirmed) {
                         val text = "Похожая на нагрузку активность закончилась: ${ActivityEffect.name(record.mode)} ${record.durationMinutes} мин с ${clock(record.startEpochMs)}" +
                             (profile?.let { ", пульс средний ${it.avgBpm}, максимум ${it.maxBpm}" } ?: "") + (stepsPerMin?.let { ", шагов ${it.toInt()}/мин" } ?: "") +
@@ -940,6 +946,22 @@ internal class ControllerHost private constructor(context: Context) {
 
     private fun clock(epochMs: Long): String = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(epochMs))
 
+    /**
+     * A session the watch follows turned out to be a walk - the fitness app's workout said so. It holds no insulin
+     * back: whatever was kept for it as sport goes, here and on the phone.
+     */
+    private fun dropWalk(startEpochMs: Long) {
+        if (autonomy.activities().none { kotlin.math.abs(it.startEpochMs - startEpochMs) < 60_000L }) return
+        autonomy.removeActivity(startEpochMs)
+        outbox.append(PumpEvent(0, PumpEvent.Type.ACTIVITY_CANCELLED, startEpochMs, pumpSerial = heldPump(), note = "прогулка — не нагрузка"))
+        autonomy.addToJournal(
+            JSONObject().put("at", System.currentTimeMillis()).put("action", "SENSING").put("mode", autonomy.mode().name)
+                .put("text", "Нагрузка с ${clock(startEpochMs)} оказалась прогулкой: запись снята, ходьба — не нагрузка")
+        )
+        sendEvents()
+        refreshFace()
+    }
+
     /** «Нагрузка?» with the answers as buttons; a workout the fitness app reported needs only a way to deny it. */
     private fun notifySensedActivity(record: ActivityRecord, sure: Boolean, why: String) {
         runCatching {
@@ -957,7 +979,7 @@ internal class ControllerHost private constructor(context: Context) {
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
             )
             val title = if (sure) "Нагрузка? тренировка в приложении" else "Нагрузка? ${ActivityEffect.name(record.mode)}"
-            val text = "С ${clock(record.startEpochMs)}: $why. Дозы не меняются, пока вы не ответите: спорт, прогулка или не нагрузка."
+            val text = "С ${clock(record.startEpochMs)}: $why. Дозы не меняются, пока вы не ответите: спорт или не нагрузка."
             val builder = android.app.Notification.Builder(context, ACTIVITY_CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_directions)
                 .setContentTitle(title)
@@ -965,7 +987,6 @@ internal class ControllerHost private constructor(context: Context) {
                 .setStyle(android.app.Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
             builder.addAction(android.app.Notification.Action.Builder(null, "Спорт", answer(1, "SPORT")).build())
-            builder.addAction(android.app.Notification.Action.Builder(null, "Прогулка", answer(2, "WALK")).build())
             builder.addAction(android.app.Notification.Action.Builder(null, "Не нагрузка", answer(3, "NONE")).build())
             manager.notify(ACTIVITY_NOTIFICATION_ID, builder.build())
         }.onFailure { Log.w("ComboController", "sensed activity notice not shown: ${it.javaClass.simpleName}") }
@@ -979,7 +1000,7 @@ internal class ControllerHost private constructor(context: Context) {
                 context, 4, Intent(context, ActivitySensingPermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
             )
-            val text = "Чтобы часы сами замечали спорт и прогулки, разрешите им пульс и распознавание активности."
+            val text = "Чтобы часы сами замечали спорт, разрешите им пульс и распознавание активности."
             manager.notify(
                 SENSING_PERMISSION_NOTIFICATION_ID,
                 android.app.Notification.Builder(context, ACTIVITY_CHANNEL)
@@ -1002,12 +1023,16 @@ internal class ControllerHost private constructor(context: Context) {
      * put in the queue for the phone's records, which get them the moment the phone is in touch -
      * at once when it is, later when it is not. Nobody waits for the phone.
      */
-    fun keepCarbs(grams: Int, atEpochMs: Long, foodType: String?, dosedHere: Boolean = false) {
-        autonomy.addCarbs(CarbsRecord(atEpochMs, grams))
+    /**
+     * @param counted entered through the watch's own dose calculation (see [CarbsRecord.counted]); false for
+     *   carbohydrates written down alone
+     */
+    fun keepCarbs(grams: Int, atEpochMs: Long, foodType: String?, dosedHere: Boolean = false, counted: Boolean = false) {
+        val type = when (foodType) { "fast" -> "fast"; "slow" -> "slow"; else -> "balanced" }
+        autonomy.addCarbs(CarbsRecord(atEpochMs, grams, foodType = type, counted = counted))
         // Carbohydrates the watch gives its own bolus for carry the tokens the phone's wizard writes for a
         // meal it has covered, so that the phone does not dose them again as carbs on board nobody covered
         // (12.11.2026 17:28: 10 g dosed on the watch, then +1.4 U for the same 10 g in the phone's next calculation).
-        val type = when (foodType) { "fast" -> "fast"; "slow" -> "slow"; else -> "balanced" }
         val note = if (dosedHere) "$type AIMI_CARB_TYPE type=$type AIMI_COB_HANDLED grams=$grams" else foodType
         outbox.append(PumpEvent(0, PumpEvent.Type.CARBS, atEpochMs, pumpSerial = heldPump(), note = note, carbsGrams = grams))
         sendEvents()
@@ -1015,14 +1040,25 @@ internal class ControllerHost private constructor(context: Context) {
     }
 
     /**
-     * A walk or a sport session the owner entered on the watch. Kept for the watch's own forecast
+     * A sport session the owner entered on the watch. Kept for the watch's own forecast
      * and basal, and put in the queue for the phone, which records it as it would one entered
      * through it, as soon as it is in touch. Nobody waits for the phone.
+     *
+     * A walk is not kept and not sent: walking is part of the day, not a load, and it holds no insulin back on
+     * the watch or on the phone (the owner, 04.11 and 12.12.2026; see ActivityEffect.current). The watch's own
+     * form no longer offers it; one sent by an older form is only written down in the journal.
      *
      * @return true when the watch is on its own and should regulate now rather than at the next
      *   reading; the caller does that on a worker thread, since it may be a pump session.
      */
     fun keepActivity(mode: String, durationMinutes: Int, startOffsetMinutes: Int, carbType: String?, atEpochMs: Long): Boolean {
+        if (mode != "SPORT") {
+            autonomy.addToJournal(
+                JSONObject().put("at", atEpochMs).put("action", "ACTIVITY").put("mode", autonomy.mode().name)
+                    .put("text", "Прогулка $durationMinutes мин не записана: ходьба — не нагрузка, инсулин из-за неё не придерживается")
+            )
+            return false
+        }
         val start = atEpochMs + startOffsetMinutes * 60_000L
         val activity = ActivityRecord(start, durationMinutes, mode)
         autonomy.addActivity(activity)
@@ -1189,22 +1225,73 @@ internal class ControllerHost private constructor(context: Context) {
     }
 
     /**
+     * What came of a meal or a dose confirmed on the watch.
+     *
+     * @property result the pump's answer to the bolus last asked of it; null when no pump is paired or no insulin
+     *   was asked for
+     * @property askedTenths what the owner confirmed
+     * @property givenTenths what was asked of the pump in the end: less than [askedTenths] when the meal was worked
+     *   out again, 0 when nothing was given after all
+     * @property withheld why the dose confirmed was not given as it was - a bolus on the pump that its calculation
+     *   had not counted (see UncountedBolus), in words; null when nothing stood in its way
+     * @property recalculated the meal worked out again with that bolus counted
+     */
+    class OwnerBolus(
+        val result: ComboResult?, val askedTenths: Int, val givenTenths: Int,
+        val withheld: String? = null, val recalculated: WatchRegulator.BolusAdvice? = null
+    )
+
+    /**
      * The meal the owner confirmed on the watch: the carbohydrates are kept first - they are eaten
      * whatever the pump does - then the bolus is given under the watch's own lease. A pump session;
-     * never called on the main thread. Returns the pump's answer, or null when no pump is paired.
+     * never called on the main thread.
+     *
+     * The dose for a meal is the watch's calculation, and it holds only the boluses the watch knew of. When the
+     * pump's history shows one more at the connection - given with the pump's buttons while the watch was not in
+     * touch, as the 1.8 U at 12:40 on 12.12.2026, before 3.3 U for 6 g went in on top of it - nothing is given; the
+     * meal is worked out again with that bolus counted, and the new dose, never more than the one confirmed, is
+     * given at once. A dose the owner typed in himself is given as typed.
+     *
+     * @param calculated the dose is the watch's calculation ([bolusAdvice]), not a figure the owner typed in
      */
-    fun deliverOwnerBolus(carbsG: Int, foodType: String?, tenthsIU: Int): ComboResult? = synchronized(pumpTurn) {
+    fun deliverOwnerBolus(carbsG: Int, foodType: String?, tenthsIU: Int, calculated: Boolean = carbsG > 0): OwnerBolus = synchronized(pumpTurn) {
         val now = System.currentTimeMillis()
-        if (carbsG > 0) keepCarbs(carbsG, now, foodType, dosedHere = tenthsIU > 0)
-        if (tenthsIU <= 0) return@synchronized null
-        val result = runner.deliverOwnerBolus(tenthsIU, ownerBolusLimitTenths())
-        val units = String.format(java.util.Locale.getDefault(), "%.1f", tenthsIU / 10.0)
-        val what = if (carbsG > 0) "$units ЕД на $carbsG г" else "$units ЕД, доза владельца"
-        val text = when (result?.outcome) {
-            Outcome.DONE    -> "Болюс с часов: $what — подан"
-            Outcome.UNKNOWN -> "Болюс с часов: $what — исход не выяснен, часы сверяются с помпой"
-            null            -> "Болюс с часов: $what — помпа не привязана"
-            else            -> "Болюс с часов: $what — ${result.outcome}: ${result.reason}"
+        if (carbsG > 0) keepCarbs(carbsG, now, foodType, dosedHere = tenthsIU > 0, counted = true)
+        if (tenthsIU <= 0) return@synchronized OwnerBolus(null, 0, 0)
+        fun units(tenths: Int) = String.format(java.util.Locale.getDefault(), "%.1f", tenths / 10.0)
+        val first = runner.deliverOwnerBolus(tenthsIU, ownerBolusLimitTenths(), calculated)
+        val withheld = first?.reason
+            ?.takeIf { calculated && first.outcome == Outcome.FAILED && it.startsWith(UncountedBolus.DOSE_PREFIX) }
+            ?.removePrefix(UncountedBolus.DOSE_PREFIX)?.removePrefix(": ")
+        var result = first
+        var given = tenthsIU
+        var recalculated: WatchRegulator.BolusAdvice? = null
+        if (withheld != null) {
+            // The bolus the pump showed is in the watch's record by now: the driver told of it as it read it.
+            val again = runner.adviseBolus(carbsG, ownerBolusLimitTenths(), leaveOutCarbsAtEpochMs = now)
+            recalculated = again
+            given = if (again.refusal == null) minOf(again.tenthsIU, tenthsIU) else 0
+            val counted = again.refusal?.let { "не сделан: $it" } ?: "${units(again.tenthsIU)} ЕД (${again.lines.joinToString("; ")})"
+            autonomy.addToJournal(
+                JSONObject().put("at", System.currentTimeMillis()).put("action", "BOLUS_ADVICE").put("mode", autonomy.mode().name)
+                    .put("text", "Расчёт на часах заново ($withheld): $carbsG г → $counted")
+            )
+            if (given > 0) result = runner.deliverOwnerBolus(given, ownerBolusLimitTenths(), calculated = true)
+        }
+        fun dose(tenths: Int) = when {
+            carbsG > 0 -> "${units(tenths)} ЕД на $carbsG г"
+            calculated -> "${units(tenths)} ЕД, расчёт часов"
+            else       -> "${units(tenths)} ЕД, доза владельца"
+        }
+        val what = dose(given)
+        val why = withheld?.let { " (было ${units(tenthsIU)} ЕД: $it; часы пересчитали)" } ?: ""
+        val text = when {
+            given == 0                         -> "Болюс с часов: ${dose(tenthsIU)} — не подан: $withheld; " +
+                (recalculated?.refusal?.let { "пересчитать не вышло: $it" } ?: "с ним инсулин не нужен")
+            result?.outcome == Outcome.DONE    -> "Болюс с часов: $what — подан$why"
+            result?.outcome == Outcome.UNKNOWN -> "Болюс с часов: $what — исход не выяснен, часы сверяются с помпой$why"
+            result == null                     -> "Болюс с часов: $what — помпа не привязана"
+            else                               -> "Болюс с часов: $what — ${result.outcome}: ${result.reason}$why"
         }
         autonomy.addToJournal(JSONObject().put("at", now).put("action", "BOLUS").put("text", text).put("mode", autonomy.mode().name))
         // The phone learns of the bolus from the pump's own receipt; this line tells it why.
@@ -1212,7 +1299,7 @@ internal class ControllerHost private constructor(context: Context) {
         result?.snapshot?.let { lastSnapshot = it }
         sendEvents()
         sendHeartbeat()
-        result
+        OwnerBolus(result, tenthsIU, given, withheld, recalculated)
     }
 
     // ---- insulin not acting: the owner is told, and asked ------------------------------------------

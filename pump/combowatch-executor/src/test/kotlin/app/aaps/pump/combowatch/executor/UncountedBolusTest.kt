@@ -31,10 +31,20 @@ class UncountedBolusTest {
         assertNull(UncountedBolus.withhold(BolusKind.SMB, emptyList()))
     }
 
-    @Test fun `a dose the owner asked for himself is not held back`() {
+    @Test fun `a dose the owner typed in himself is not held back`() {
         assertNull(UncountedBolus.withhold(BolusKind.NORMAL, listOf(onThePump)))
         assertNull(UncountedBolus.withhold(BolusKind.PRIMING, listOf(onThePump)))
         assertNull(UncountedBolus.withhold(null, listOf(onThePump)))
+        assertNull(UncountedBolus.withhold(BolusKind.PRIMING, listOf(onThePump), calculated = true))
+    }
+
+    @Test fun `a dose worked out for a meal is held back like a microbolus, and says so in its own words`() {
+        // 12.12.2026: 1.8 U on the pump's buttons at 12:40, then 3.3 U for 6 g worked out on the watch at 13:00 without it.
+        val buttons = BolusReceipt(bolusId = 973001, timestampEpochMs = GregorianCalendar().apply { clear(); set(2026, Calendar.DECEMBER, 12, 12, 40, 33) }.timeInMillis, tenthsIU = 18)
+        val why = UncountedBolus.withhold(BolusKind.NORMAL, listOf(buttons), calculated = true)
+        assertEquals("доза не подана: на помпе в 12:40 введён болюс 1,8 ЕД, которого не было в расчёте", why)
+        assertTrue(why!!.startsWith(UncountedBolus.DOSE_PREFIX))
+        assertNull(UncountedBolus.withhold(BolusKind.NORMAL, emptyList(), calculated = true))
     }
 
     @Test fun `a quick bolus from the pump's buttons counts like any other`() {

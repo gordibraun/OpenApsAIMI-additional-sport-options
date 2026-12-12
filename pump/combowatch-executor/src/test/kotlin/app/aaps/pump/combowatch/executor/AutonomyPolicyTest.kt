@@ -7,6 +7,7 @@ import app.aaps.pump.combowatch.protocol.ControlLease
 import app.aaps.pump.combowatch.protocol.RegulationSnapshot
 import app.aaps.pump.combowatch.protocol.TbrKind
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -44,6 +45,9 @@ class AutonomyPolicyTest {
         val tooMuch = policy.ownerBolus("b2", 71, pump, maxBolusTenthsIU = 70)
         assertInstanceOf(CommandGate.Admission.Refused::class.java, gate.admit(tooMuch.command, tooMuch.lease, SimpleCommandJournal(), false, false))
         assertThrows(IllegalArgumentException::class.java) { policy.ownerBolus("b3", 0, pump, 70) }
+        // A typed-in dose goes without the mark; one the watch worked out for a meal carries it to the session.
+        assertNull(own.command.calculated)
+        assertEquals(true, policy.ownerBolus("b4", 32, pump, maxBolusTenthsIU = 70, calculated = true).command.calculated)
     }
 
     @Test fun `the phone's lease ran out and it left a snapshot, so the watch is on its own`() {
