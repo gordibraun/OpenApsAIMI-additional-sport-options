@@ -74,6 +74,7 @@ class RegulationSnapshotBuilder @Inject constructor(
             activities = activities,
             cancelledActivityStarts = cancelledActivities(activities, nowEpochMs),
             lastCarbsAtEpochMs = lastCarbsEntered(nowEpochMs),
+            carbsEaten = carbsEaten(nowEpochMs),
             trials = trialsNow(nowEpochMs),
             // Said only beside a figure for now: the run's own knows nothing of an entry filed since, and the
             // watch must then go on counting such an entry itself.
@@ -120,6 +121,21 @@ class RegulationSnapshotBuilder @Inject constructor(
             .filter { it.isValid && it.amount > 0.0 }
             .maxOfOrNull { it.timestamp }
     }.onFailure { aapsLogger.debug(LTag.PUMP, "combowatch: last carbohydrates not read for the snapshot: ${it.message}") }
+        .getOrNull()
+
+    /**
+     * What was eaten in the hours a meal takes, as it is on file here: the entries this phone's loop weighs its
+     * carbohydrates on board against (its DeclaredCarbForecast takes the lesser of the two), each with the kind
+     * its note names. Read anew for every snapshot. Null when the records could not be read - the watch then
+     * goes by [lastCarbsEntered] alone.
+     */
+    private fun carbsEaten(nowEpochMs: Long): List<RegulationSnapshot.CarbsEaten>? = runCatching {
+        persistenceLayer.get().getCarbsFromTimeToTimeExpanded(nowEpochMs - LAST_CARBS_LOOKBACK_MS, nowEpochMs + 60_000L, true)
+            .filter { it.isValid && it.amount > 0.0 }
+            .sortedBy { it.timestamp }
+            .takeLast(CARBS_EATEN_MAX)
+            .map { RegulationSnapshot.CarbsEaten(it.timestamp, it.amount, RegulationSnapshot.CarbsEaten.typeFromNote(it.notes)) }
+    }.onFailure { aapsLogger.debug(LTag.PUMP, "combowatch: carbohydrates eaten not read for the snapshot: ${it.message}") }
         .getOrNull()
 
     /**
@@ -282,6 +298,9 @@ class RegulationSnapshotBuilder @Inject constructor(
 
         /** How far back the last entry of carbohydrates is looked for. */
         private const val LAST_CARBS_LOOKBACK_MS = 6 * 60 * 60_000L
+
+        /** Entries named to the watch at most; extended carbohydrates come as one entry per piece. */
+        private const val CARBS_EATEN_MAX = 60
 
         /** The watch keeps its own entries of carbohydrates for half a day; those on file here are named for as long. */
         private const val WATCH_CARBS_LOOKBACK_MS = 12 * 60 * 60_000L

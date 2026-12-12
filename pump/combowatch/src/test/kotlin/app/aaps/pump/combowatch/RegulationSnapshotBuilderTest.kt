@@ -265,6 +265,43 @@ class RegulationSnapshotBuilderTest : TestBaseWithProfile() {
     }
 
     @Test
+    fun `what was eaten in the last hours is named, each entry with its kind`() {
+        // 12.12.2026: the watch, alone, carried the phone's 22 g on as a meal just eaten; the entries were hours old.
+        val now = runAt + 60_000L
+        fun eaten(at: Long, grams: Double, note: String?, valid: Boolean = true) =
+            app.aaps.core.data.model.CA(timestamp = at, duration = 0, amount = grams, isValid = valid, notes = note)
+        whenever(persistence.getCarbsFromTimeToTimeExpanded(any(), any(), any())).thenReturn(
+            listOf(
+                eaten(now - 121 * 60_000L, 19.0, "С часов: fast"),
+                eaten(now - 185 * 60_000L, 30.0, "С часов AIMI_CARB_TYPE type=balanced AIMI_COB_HANDLED grams=30"),
+                eaten(now - 164 * 60_000L, 8.0, null),
+                eaten(now - 30 * 60_000L, 10.0, "удалено", valid = false),
+                eaten(now - 20 * 60_000L, 0.0, null)
+            )
+        )
+        whenever(iobCobCalculator.getCobInfo(any())).thenReturn(CobInfo(runAt, 22.0, 0.0))
+
+        val snapshot = builder.current(pump, nowEpochMs = now)!!
+
+        assertThat(snapshot.carbsEaten).containsExactly(
+            RegulationSnapshot.CarbsEaten(now - 185 * 60_000L, 30.0, "balanced"),
+            RegulationSnapshot.CarbsEaten(now - 164 * 60_000L, 8.0, null),
+            RegulationSnapshot.CarbsEaten(now - 121 * 60_000L, 19.0, "fast")
+        ).inOrder()
+        assertThat(snapshot.lastCarbsAtEpochMs).isEqualTo(now - 121 * 60_000L)
+        assertThat(RegulationSnapshot.fromJson(snapshot.toJson()).carbsEaten).isEqualTo(snapshot.carbsEaten)
+    }
+
+    @Test
+    fun `entries that cannot be read are not named, and the snapshot still goes out`() {
+        whenever(persistence.getCarbsFromTimeToTimeExpanded(any(), any(), any())).thenThrow(IllegalStateException("database busy"))
+        whenever(iobCobCalculator.getCobInfo(any())).thenReturn(CobInfo(runAt, 8.0, 0.0))
+        val snapshot = builder.current(pump, nowEpochMs = runAt + 84_000L)!!
+        assertThat(snapshot.carbsEaten).isNull()
+        assertThat(snapshot.lastCarbsAtEpochMs).isNull()
+    }
+
+    @Test
     fun `with none of the watch's carbohydrates on file the snapshot says so`() {
         carbsOnFile(carbs(runAt - 30 * 60_000L, 30.0, fromWatch = false))
         whenever(iobCobCalculator.getCobInfo(any())).thenReturn(CobInfo(runAt, 0.0, 0.0))

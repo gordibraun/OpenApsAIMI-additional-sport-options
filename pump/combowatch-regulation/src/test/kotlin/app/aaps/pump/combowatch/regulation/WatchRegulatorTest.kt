@@ -355,8 +355,11 @@ class WatchRegulatorTest {
 
     @Test fun `a walk entered on the watch keeps basal at eighty per cent, sport at seventy, from an hour before`() {
         val fixture = Fixture().glucose(140.0, per5 = 0.0)
-        // Steady at 140 with nothing entered, the watch now adds basal; an activity takes precedence over that.
-        assertThat(fixture.decide().rule).isEqualTo(Rule.CORRECTION)
+        fixture.snapshot = checkNotNull(fixture.snapshot).copy(carbsEaten = emptyList())
+        // Steady at 140 with nothing entered, the watch now adds basal.
+        val plain = fixture.decide()
+        assertThat(plain.rule).isEqualTo(Rule.CORRECTION)
+        // A walk ahead is in the forecast: with what it will use nothing more is wanted, and its cap on basal stands.
         fixture.activities = listOf(ActivityRecord(fixture.now + 20 * 60_000L, 30, "WALK"))
         val walk = fixture.decide()
         assertThat(walk.rule).isEqualTo(Rule.ACTIVITY)
@@ -364,11 +367,21 @@ class WatchRegulatorTest {
         assertThat(walk.explanation).contains("прогулка")
         fixture.activities = listOf(ActivityRecord(fixture.now, 50, "SPORT"))
         assertThat(fixture.decide().action).isEqualTo(Action.SetTbr(70, 30))
-        // A half-hour walk is followed by a two-hour tail in which the watch adds no insulin; after it the correction is back in charge.
-        fixture.activities = listOf(ActivityRecord(fixture.now - 150 * 60_000L, 30, "WALK"))
-        assertThat(fixture.decide().rule).isNotEqualTo(Rule.CORRECTION)
+        // In the tail the walk is in the forecast through insulin working better: what the forecast still wants is
+        // given, a little less of it than without the walk (owner's word, 12.12.2026). Sport holds it back.
+        fixture.activities = listOf(ActivityRecord(fixture.now - 90 * 60_000L, 30, "WALK"))
+        val tail = fixture.decide()
+        assertThat(tail.rule).isEqualTo(Rule.CORRECTION)
+        assertThat(tail.wantedPercent).isGreaterThan(100)
+        assertThat(checkNotNull(tail.insulinReqU)).isLessThan(checkNotNull(plain.insulinReqU))
+        assertThat(tail.explanation).contains("прогулка учтена в прогнозе")
+        fixture.activities = listOf(ActivityRecord(fixture.now - 90 * 60_000L, 30, "SPORT"))
+        assertThat(fixture.decide().rule).isEqualTo(Rule.ACTIVITY)
+        // Past the tail the walk is in nothing any more.
         fixture.activities = listOf(ActivityRecord(fixture.now - 200 * 60_000L, 30, "WALK"))
-        assertThat(fixture.decide().rule).isEqualTo(Rule.CORRECTION)
+        val after = fixture.decide()
+        assertThat(after.rule).isEqualTo(Rule.CORRECTION)
+        assertThat(after.explanation).doesNotContain("прогулка")
     }
 
     // ---- a meal worked out on the watch ------------------------------------------------------------
@@ -398,6 +411,28 @@ class WatchRegulatorTest {
         // Nothing needed when the insulin on board already covers the meal.
         val small = WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 10, maxTenthsIU = 70)
         assertThat(small.tenthsIU).isEqualTo(0)
+    }
+
+    @Test fun `the dose counts as at work what the ages of the food leave, not the phone's figure as a meal just eaten`() {
+        // 12.12.2026, 13:00: 6 g -> 3.3 U, of them 2.1 U for "15 g at work" - the phone's 22 g of 12:19 carried on.
+        // What was eaten: 30 g at 09:54, 8 g at 10:16, 19 g of glucose at 10:59. The phone's loop had 1 g at work.
+        val fixture = Fixture().glucose(169.0, per5 = 1.0)
+        fixture.snapshot = fixture.snapshot(ageMinutes = 40.0, cob = 22.0, carbRatio = 7.2, sensitivity = 49.0)
+        val asBefore = WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 6, maxTenthsIU = 70)
+        assertThat(asBefore.cobG).isGreaterThan(13.0)
+        fixture.snapshot = checkNotNull(fixture.snapshot).copy(
+            carbsEaten = listOf(
+                app.aaps.pump.combowatch.protocol.RegulationSnapshot.CarbsEaten(fixture.minutesAgo(185.0), 30.0, "balanced"),
+                app.aaps.pump.combowatch.protocol.RegulationSnapshot.CarbsEaten(fixture.minutesAgo(164.0), 8.0, "balanced"),
+                app.aaps.pump.combowatch.protocol.RegulationSnapshot.CarbsEaten(fixture.minutesAgo(121.0), 19.0, "fast")
+            )
+        )
+        val advice = WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 6, maxTenthsIU = 70)
+        assertThat(advice.cobG).isLessThan(1.0)
+        assertThat(advice.cobU).isLessThan(0.15)
+        // 6 g and the correction from 169 are what is left of the dose: 0.8 + 1.1 U.
+        assertThat(advice.tenthsIU).isIn(18..20)
+        assertThat(asBefore.tenthsIU - advice.tenthsIU).isIn(18..22)
     }
 
     @Test fun `worked out again after the meal was written down, its own record is not carbohydrates on board as well`() {

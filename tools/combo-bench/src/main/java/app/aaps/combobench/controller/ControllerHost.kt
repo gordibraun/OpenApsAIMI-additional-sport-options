@@ -1004,11 +1004,12 @@ internal class ControllerHost private constructor(context: Context) {
      * at once when it is, later when it is not. Nobody waits for the phone.
      */
     fun keepCarbs(grams: Int, atEpochMs: Long, foodType: String?, dosedHere: Boolean = false) {
-        autonomy.addCarbs(CarbsRecord(atEpochMs, grams))
+        val type = when (foodType) { "fast" -> "fast"; "slow" -> "slow"; else -> "balanced" }
+        // The kind goes on the record: the watch absorbs what it was told of on the curve of its kind, as the phone does.
+        autonomy.addCarbs(CarbsRecord(atEpochMs, grams, foodType = type))
         // Carbohydrates the watch gives its own bolus for carry the tokens the phone's wizard writes for a
         // meal it has covered, so that the phone does not dose them again as carbs on board nobody covered
         // (12.11.2026 17:28: 10 g dosed on the watch, then +1.4 U for the same 10 g in the phone's next calculation).
-        val type = when (foodType) { "fast" -> "fast"; "slow" -> "slow"; else -> "balanced" }
         val note = if (dosedHere) "$type AIMI_CARB_TYPE type=$type AIMI_COB_HANDLED grams=$grams" else foodType
         outbox.append(PumpEvent(0, PumpEvent.Type.CARBS, atEpochMs, pumpSerial = heldPump(), note = note, carbsGrams = grams))
         sendEvents()

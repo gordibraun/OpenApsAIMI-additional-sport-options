@@ -659,8 +659,55 @@ data class RegulationSnapshot(
      * snapshot, counted them again for the half hour the phone was then away: 0.9 U too much in the meal dose
      * it worked out, and a forecast high enough for it to want another 1.5 U by itself.
      */
-    val watchCarbsOnFile: List<Long>? = null
+    val watchCarbsOnFile: List<Long>? = null,
+    /**
+     * What was eaten in the last hours, as the phone has it on file, whatever screen it was entered on: when, how
+     * much, and of what kind. The phone's own loop takes for still at work no more of [cobG] than the ages of
+     * these entries allow (its DeclaredCarbForecast); with the list the watch, on its own, goes on doing the same
+     * instead of taking [cobG] for a meal eaten at the moment of the snapshot. Null from a phone that does not say.
+     *
+     * 12.12.2026, 13:00, the phone out of touch: the watch carried the phone's 22 g of 12:19 on as 15 g - on paper
+     * the remains of 30 g eaten at 09:54, of 8 g at 10:16 and of 19 g of glucose against a low at 10:59 - and put
+     * 2.1 U for them into a dose for 6 g. The phone's loop had 7 g at work at 12:19 and 1 g by 12:56.
+     */
+    val carbsEaten: List<CarbsEaten>? = null
 ) {
+
+    /** One entry of carbohydrates; [foodType] is "fast", "balanced" or "slow", null when the entry does not say. */
+    data class CarbsEaten(val atEpochMs: Long, val grams: Double, val foodType: String? = null) {
+
+        fun toJson(): JSONObject = JSONObject().put("at", atEpochMs).put("g", grams).also { json -> foodType?.let { json.put("type", it) } }
+
+        companion object {
+
+            fun fromJson(json: JSONObject) = CarbsEaten(
+                json.getLong("at"), json.getDouble("g"), if (json.has("type")) json.optString("type").takeIf { it.isNotBlank() } else null
+            )
+
+            /**
+             * The kind an entry's note names; null when it names none. The phone's wizard and a dose worked out
+             * on the watch write `type=fast`; carbohydrates entered on the watch without a dose are filed with
+             * the bare word («С часов: fast») - glucose against a low is entered so, and it is gone in three
+             * quarters of an hour, not in three hours.
+             */
+            fun typeFromNote(note: String?): String? {
+                if (note.isNullOrBlank()) return null
+                val words = note.split(' ', ':', ',', ';').filter { it.isNotBlank() }
+                words.firstNotNullOfOrNull { word -> KEYS.firstOrNull { word.startsWith(it) }?.let { kind(word.substringAfter('=')) } }?.let { return it }
+                return if (note.trimStart().startsWith(FROM_THE_WATCH)) words.firstNotNullOfOrNull { kind(it) } else null
+            }
+
+            private val KEYS = listOf("type=", "carbType=", "foodType=")
+            private const val FROM_THE_WATCH = "С часов"
+
+            private fun kind(word: String): String? = when (word.lowercase()) {
+                "fast"                            -> "fast"
+                "slow"                            -> "slow"
+                "balanced", "normal", "ordinary" -> "balanced"
+                else                              -> null
+            }
+        }
+    }
 
     /**
      * What the phone would work with at each hour of the day: 24 values each, the hour of the pump's day as the
@@ -780,6 +827,8 @@ data class RegulationSnapshot(
             schedule?.let { put("schedule", it.toJson()) }
             // Written even when empty: "none on file" is an answer, and not the same as a phone that does not say.
             watchCarbsOnFile?.let { stamps -> put("watchCarbs", JSONArray().apply { stamps.forEach { put(it) } }) }
+            // Written even when empty, for the same reason.
+            carbsEaten?.let { eaten -> put("carbsEaten", JSONArray().apply { eaten.forEach { put(it.toJson()) } }) }
         }
 
     companion object {
@@ -810,7 +859,8 @@ data class RegulationSnapshot(
             trials = json.optJSONObject("trials")?.let { runCatching { Trials.fromJson(it) }.getOrNull() },
             // Whatever is wrong with this part, the snapshot itself must still be read: it is the standing permission.
             schedule = json.optJSONObject("schedule")?.let { DaySchedule.fromJson(it) },
-            watchCarbsOnFile = json.optJSONArray("watchCarbs")?.let { array -> runCatching { List(array.length()) { array.getLong(it) } }.getOrNull() }
+            watchCarbsOnFile = json.optJSONArray("watchCarbs")?.let { array -> runCatching { List(array.length()) { array.getLong(it) } }.getOrNull() },
+            carbsEaten = json.optJSONArray("carbsEaten")?.let { array -> runCatching { List(array.length()) { CarbsEaten.fromJson(array.getJSONObject(it)) } }.getOrNull() }
         )
     }
 }

@@ -463,7 +463,13 @@ class WatchRegulator {
         var text = wanted?.text ?: "$glucoseText: снижать базал не нужно"
 
         // ---- more insulin than profile: the phone's own arithmetic on the watch's forecast ----
-        // Only when nothing above asks for less basal. The phone's "insulin required" (oref) is the
+        // Only when nothing above asks for less basal - a walk's own cap aside. A walk the owner entered is in the
+        // forecast: what the movement uses comes off it, and insulin works better in it through the tail. What that
+        // forecast still wants is given, all of it, like at any other time; the walk's cap on basal stands only
+        // while nothing is wanted (owner's word, 12.12.2026: no rule of its own for a walk, the forecast it bends
+        // decides). 12.12.2026, 11:40-12:55, the watch alone in the tail of a walk: glucose from 101 to 169 with the
+        // pump at 80-90 % and nothing added, and the owner gave 1.0 and 1.8 U on the pump himself. Sport holds
+        // additions back as before. The phone's "insulin required" (oref) is the
         // distance from the target of the lowest point of the forecast after the insulin peak - or
         // of its end, whichever is lower - over the sensitivity, and never more than the insulin
         // cap leaves room for. Half of it goes as a microbolus, the rest as basal above profile
@@ -474,7 +480,16 @@ class WatchRegulator {
         // Units still wanted on the same terms as a correction, when they are too few to start one; see the action below.
         var stillWantedU: Double? = null
         fun u1(value: Double) = String.format(java.util.Locale.US, "%.1f", value)
-        if (wanted == null && snapshot != null && coefficients != null && forecast != null && atProfile != null && trend.known) {
+        // A walk entered after sport does not lift what sport holds back: its tail is still running.
+        val sportAround = inputs.delivery.activities.any { it.mode == "SPORT" && ActivityEffect.current(listOf(it), now) != null }
+        // The forecast decides in a walk only when it knows what was eaten and when - from a phone that names its
+        // entries. From one that does not, the carbohydrates at work are its figure aged from the last entry, more
+        // than is left of them, and the forecast runs high: 12.12.2026 at 11:45, with 37 g on the phone's books
+        // and 10 g at work by the entries' ages, it ended at 400. The walk then holds additions back, as before.
+        val eatenKnown = snapshot?.carbsEaten != null
+        val walk = activity?.takeIf { it.mode != "SPORT" && !sportAround && eatenKnown }
+        val onlyTheWalkAsksForLess = walk != null && wanted != null && caps.all { it.rule == Rule.ACTIVITY }
+        if ((wanted == null || onlyTheWalkAsksForLess) && snapshot != null && coefficients != null && forecast != null && atProfile != null && trend.known) {
             val iob = runCatching { forecast.iobNowU() }.getOrDefault(0.0)
             val cob = forecast.cobNowG
             val mealContext = cob >= MEAL_COB_MIN_G ||
@@ -493,13 +508,19 @@ class WatchRegulator {
             // The owner's resistance factor widens the caps; the coefficients it scales are already in the snapshot.
             val f = inputs.resistanceFactor.coerceIn(1.0, MAX_RESISTANCE_FACTOR)
             val caps = resistantCaps(f)
-            val req = min((minPred - goal) / coefficients.sensitivityMgdlPerU, caps.maxIobU - iob)
+            // In a walk and its tail a unit does more, by as much as the forecast has it do.
+            val sensitivityNow = coefficients.sensitivityMgdlPerU * (walk?.let { ActivityEffect.isfMultiplier(it, now) } ?: 1.0)
+            val req = min((minPred - goal) / sensitivityNow, caps.maxIobU - iob)
             // Not while glucose is falling: the watch's forecast does not carry a fall forward the
             // way the phone's deviations do, so a glide towards the target would read as "above
             // target" and get insulin on top of it. Not for less than a third of a unit either -
-            // each command is a connection to the pump - and not around a walk or a sport session.
+            // each command is a connection to the pump - and not around a sport session.
             val falling = min(trend.delta, trend.shortAvgDelta) < 0.0
-            val activityNow = activity != null
+            val activityNow = sportAround || (activity != null && walk == null)
+            // What holds an addition back is said beside the walk's own line, not in place of it.
+            fun held(heldBy: Rule, why: String) {
+                if (onlyTheWalkAsksForLess) text += " · $why" else { rule = heldBy; text = "$glucoseText: $why" }
+            }
             // Below the target only a meal under way justifies adding insulin: glucose climbing
             // out of a low with nothing eaten is a rebound, and insulin on it makes the next low.
             val highEnough = bg >= goal || (mealContext && bg > floorMgdl)
@@ -525,13 +546,15 @@ class WatchRegulator {
                 (lowAgoMs == null || lowAgoMs >= AFTER_LOW_MS) && (ownersBolusAgoMs == null || ownersBolusAgoMs >= AFTER_OWNERS_BOLUS_MS)
             ) stillWantedU = req
             if (wouldCorrect && lowAgoMs != null && lowAgoMs < AFTER_LOW_MS) {
-                rule = Rule.AFTER_LOW
-                text = "$glucoseText: $forecastText, цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
+                held(
+                    Rule.AFTER_LOW, "$forecastText, цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
                     "но ${lowAgoMs / 60_000L} мин назад сахар был ниже ${n(LOW_BAND_STOP_MGDL)}: после низкого часы ничего не добавляют ${AFTER_LOW_MS / 60_000L} мин"
+                )
             } else if (wouldCorrect && ownersBolusAgoMs != null && ownersBolusAgoMs < AFTER_OWNERS_BOLUS_MS) {
-                rule = Rule.AFTER_OWNERS_BOLUS
-                text = "$glucoseText: $forecastText, цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
+                held(
+                    Rule.AFTER_OWNERS_BOLUS, "$forecastText, цель ${n(goal)} — нужно ${u1(req)} ЕД, " +
                     "но ваша доза была ${ownersBolusAgoMs / 60_000L} мин назад: часы ничего не добавляют ${AFTER_OWNERS_BOLUS_MS / 60_000L} мин после неё"
+                )
             } else if (wouldCorrect) {
                 insulinReq = req
                 val hour = inputs.hourOfDay(now)
@@ -559,6 +582,7 @@ class WatchRegulator {
                     text = "$glucoseText: $forecastText, цель ${n(goal)} — нужно ${u1(req)} ЕД" +
                         (if (smbTenths > 0) ", микродоза ${u1(smbTenths / 10.0)} ЕД" else "") +
                         (if (raise > 100) ", базал $raise %" else "") +
+                        (if (walk != null) " · прогулка учтена в прогнозе" else "") +
                         (if (f > 1.0 + 1e-9) " · сопротивление +${((f - 1.0) * 100).roundToInt()} %" else "")
                 }
             }
@@ -600,6 +624,16 @@ class WatchRegulator {
                         )
                 ) Action.SetTbr(NEAR_PROFILE_PERCENT, RESUME_MINUTES) else Action.Leave
 
+            // Under a walk's own cap a raise the watch set itself is treated as without the walk: it runs its
+            // half hour while insulin is still wanted, and is taken back - to the walk's cap, or to just under
+            // profile when the cap is no lower - once nothing is wanted, or the forecast does not bear it.
+            onlyTheWalkAsksForLess && runningPercent > 100 && running?.byWatch == true ->
+                if ((insulinReq == null && stillWantedU == null) || (forecast != null &&
+                        (runCatching { forecast.series(basalNow * runningPercent / 100.0, ceil(remainingMinutes).toInt().coerceAtLeast(5)) }
+                            .getOrNull()?.minOrNull() ?: Int.MAX_VALUE) < floorMgdl)
+                ) (if (wantedPercent >= NEAR_PROFILE_PERCENT) Action.SetTbr(NEAR_PROFILE_PERCENT, RESUME_MINUTES) else set)
+                else Action.Leave
+
             // A tenth of basal less for half an hour is a few hundredths of a unit. With the pump
             // at profile, or about to be, that is not worth a connection either.
             wantedPercent >= NEAR_PROFILE_PERCENT && (runningPercent >= 100 || runsOut) -> Action.Leave
@@ -639,6 +673,9 @@ class WatchRegulator {
                 runningPercent > 100                     -> "на помпе $runningPercent % $whose ($remainingText): прогноз это выдерживает"
                 else                                     -> "на помпе уже $runningPercent % $whose, $remainingText: пусть доработает"
             }
+            onlyTheWalkAsksForLess && runningPercent > 100 && running?.byWatch == true ->
+                if (insulinReq == null && stillWantedU != null) "на помпе $runningPercent % от часов ($remainingText): нужно ещё ${stillWantedU?.let { u1(it) }} ЕД — прибавка дорабатывает"
+                else "на помпе $runningPercent % от часов ($remainingText): прогноз это выдерживает"
             wantedPercent >= NEAR_PROFILE_PERCENT              -> "$wantedPercent % вместо профиля не стоят соединения с помпой"
             wantedPercent < runningPercent                     -> "шаг вниз с $runningPercent % до $wantedPercent % меньше $MIN_LOWER_PERCENT %: ждём конца текущего базала ($remainingText)"
             wantedPercent == runningPercent                    -> "на помпе уже $runningPercent %, $remainingText"

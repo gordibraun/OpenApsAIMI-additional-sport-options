@@ -149,6 +149,13 @@ class AutonomyStoreTest {
         assertEquals(2, store.delivery().carbs.size)
     }
 
+    @Test fun theKindOfCarbsEnteredOnTheWatchIsKeptWithThem() {
+        store.addCarbs(app.aaps.pump.combowatch.regulation.CarbsRecord(now - 120_000L, 19, foodType = "fast"))
+        store.addCarbs(app.aaps.pump.combowatch.regulation.CarbsRecord(now - 60_000L, 25))
+        assertEquals(listOf("fast", null), store.carbs().map { it.foodType })
+        assertEquals(listOf("fast", null), store.delivery().carbs.map { it.foodType })
+    }
+
     @Test fun forecastsMadeAreKeptForThreeHoursOncePerMomentAndSource() {
         assertTrue(store.addForecastMade(ago(200), listOf(100, 110), byWatch = false))
         assertTrue(store.addForecastMade(ago(60), listOf(150, 140), byWatch = false))

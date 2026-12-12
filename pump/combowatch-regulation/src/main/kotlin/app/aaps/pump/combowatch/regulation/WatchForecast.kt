@@ -2,7 +2,6 @@ package app.aaps.pump.combowatch.regulation
 
 import app.aaps.core.interfaces.aps.IobTotal
 import app.aaps.plugins.aps.openAPSAIMI.pkpd.AdvancedPredictionEngine
-import app.aaps.plugins.aps.openAPSAIMI.pkpd.CarbAbsorptionModel
 import app.aaps.plugins.aps.openAPSAIMI.pkpd.ForecastCarbImpact
 import app.aaps.plugins.aps.openAPSAIMI.pkpd.PlannedInsulinAction
 import app.aaps.pump.combowatch.protocol.RegulationSnapshot
@@ -60,8 +59,6 @@ internal class WatchForecast(
 
     /** How many five-minute steps of effect the insulin curve can be asked for at once. */
     private val reach = (snapshot.insulinRemaining.size - 1) / 2
-
-    private val minutesSinceSnapshot = (nowEpochMs - snapshot.madeAtEpochMs) / 60_000.0
 
     /** What the snapshot's insulin curve took for granted the pump would deliver at a moment, U/h. */
     private fun assumedRateUphAt(epochMs: Long): Double =
@@ -136,16 +133,14 @@ internal class WatchForecast(
     }
 
     /**
-     * Carbohydrates still to be absorbed now: the snapshot's amount, absorbed on by the phone's
-     * model, plus what the owner entered on the watch that the snapshot's amount does not hold -
-     * the phone knows nothing of those until it is back. What the phone had on file when it sent
-     * the snapshot is in its amount and is not added again; see [OwnCarbs].
+     * Carbohydrates still to be absorbed now: what is left of the snapshot's amount, as the phone's own loop
+     * would have it - no more than the ages of the entries allow, see [CarbsAtWork] - plus what the owner entered
+     * on the watch that the snapshot's amount does not hold, each on the curve of its kind - the phone knows
+     * nothing of those until it is back. What the phone had on file when it sent the snapshot is in its amount
+     * and is not added again; see [OwnCarbs].
      */
-    val cobNowG: Double = snapshot.cobG.coerceAtLeast(0.0) *
-        CarbAbsorptionModel.remainingFraction(elapsedMinutes = minutesSinceSnapshot, selectedFoodType = null, delta = trend.delta) +
-        OwnCarbs.missingFrom(snapshot, delivery.carbs, CLOCK_TOLERANCE_MS)
-            .filter { it.atEpochMs <= nowEpochMs }
-            .sumOf { it.grams * CarbAbsorptionModel.remainingFraction((nowEpochMs - it.atEpochMs) / 60_000.0, selectedFoodType = null, delta = trend.delta) }
+    val cobNowG: Double = CarbsAtWork.ofThePhone(snapshot, nowEpochMs, trend.delta) +
+        OwnCarbs.missingFrom(snapshot, delivery.carbs, CLOCK_TOLERANCE_MS).sumOf { CarbsAtWork.of(it, nowEpochMs, trend.delta) }
 
     /**
      * The same carbohydrates for the face: absorbed at the model's own pace, whatever glucose is doing this minute.
@@ -153,11 +148,8 @@ internal class WatchForecast(
      * the trend moves it back up with nothing eaten - 11.12.2026 with the phone away: 6 g became 10 at 12:06, 0 became
      * 3 at 12:56. On the face carbohydrates only go down, and up only with food. The forecast keeps its own figure.
      */
-    val cobSteadyG: Double = snapshot.cobG.coerceAtLeast(0.0) *
-        CarbAbsorptionModel.remainingFraction(elapsedMinutes = minutesSinceSnapshot, selectedFoodType = null, delta = 0.0) +
-        OwnCarbs.missingFrom(snapshot, delivery.carbs, CLOCK_TOLERANCE_MS)
-            .filter { it.atEpochMs <= nowEpochMs }
-            .sumOf { it.grams * CarbAbsorptionModel.remainingFraction((nowEpochMs - it.atEpochMs) / 60_000.0, selectedFoodType = null, delta = 0.0) }
+    val cobSteadyG: Double = CarbsAtWork.ofThePhone(snapshot, nowEpochMs, 0.0) +
+        OwnCarbs.missingFrom(snapshot, delivery.carbs, CLOCK_TOLERANCE_MS).sumOf { CarbsAtWork.of(it, nowEpochMs, 0.0) }
 
     /** What the insulin at work is doing to glucose right now, units per minute, net of profile basal. */
     private val activityNow: Double = snapshotActivityAt(nowEpochMs) + unaccounted[0] / 5.0
@@ -209,6 +201,9 @@ internal class WatchForecast(
             finalSensitivity = sensitivity,
             cobG = cobG,
             profile = profile,
+            // What a gram raises glucose by does not grow with an activity: only insulin works better in it. The
+            // phone holds its forecast to the same ("COB uses base CSF, not activity-boosted").
+            carbSensitivityMgdlPerGram = coefficients.sensitivityMgdlPerU / coefficients.carbRatioGPerU,
             delta = trend.delta,
             plannedSmbU = smbU,
             plannedRateUph = rateUph,

@@ -28,8 +28,8 @@ android {
         create("manual") {
             dimension = "device"
             applicationIdSuffix = ".manual"
-            versionCode = 88
-            versionName = "0.88-walks-back"
+            versionCode = 89
+            versionName = "0.89-walk-in-forecast"
             buildConfigField("boolean", "MANUAL_TARGET", "true")
         }
     }

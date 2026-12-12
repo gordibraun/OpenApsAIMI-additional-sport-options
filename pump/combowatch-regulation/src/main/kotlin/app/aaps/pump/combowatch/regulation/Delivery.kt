@@ -1,5 +1,6 @@
 package app.aaps.pump.combowatch.regulation
 
+import app.aaps.plugins.aps.openAPSAIMI.pkpd.CarbAbsorptionModel
 import app.aaps.pump.combowatch.protocol.RegulationSnapshot
 import kotlin.math.min
 
@@ -36,7 +37,60 @@ data class BolusRecord(
 )
 
 /** Carbohydrates the owner entered on the watch. */
-data class CarbsRecord(val atEpochMs: Long, val grams: Int)
+data class CarbsRecord(
+    val atEpochMs: Long,
+    val grams: Int,
+    /** fast, balanced or slow, as the owner chose; null for a record from before this was kept, absorbed as balanced. */
+    val foodType: String? = null
+)
+
+/**
+ * What is left, at a moment, of the carbohydrates the phone had on board when it sent its snapshot.
+ *
+ * The phone's figure is its bookkeeping of what glucose has shown of the food so far; its own loop takes for
+ * still at work no more of it than the ages of the entries allow - each absorbed on the curve of its kind from
+ * the minute it was eaten (the phone's DeclaredCarbForecast: the lesser of the two). The watch did otherwise: it
+ * took the whole figure for a meal eaten at the moment of the snapshot and absorbed it from there. 12.12.2026,
+ * 13:00, the phone out of touch: 22 g on its books at 12:19 - what glucose, falling through a walk, had not yet
+ * shown of 30 g eaten at 09:54, of 8 g at 10:16 and of 19 g of glucose against a low at 10:59 - were 15 g for
+ * the watch forty minutes later, and 2.1 U of a dose for 6 g. The phone's loop had 7 g at work at 12:19 and 1 g
+ * by 12:56.
+ *
+ * So, as the phone does it: the figure carried on, and never more than what the entries' ages leave. From a
+ * phone that names its entries ([RegulationSnapshot.carbsEaten]), by each entry; from one that names only when
+ * carbohydrates were last entered, as if the whole figure had been eaten then - later than any of it was. From
+ * one that names neither, the figure carried on, as before.
+ */
+object CarbsAtWork {
+
+    fun ofThePhone(snapshot: RegulationSnapshot, nowEpochMs: Long, delta: Double): Double {
+        val onBoard = snapshot.cobG.coerceAtLeast(0.0)
+        if (onBoard <= 0.0) return 0.0
+        fun left(sinceEpochMs: Long, atEpochMs: Long, foodType: String?) =
+            CarbAbsorptionModel.remainingFraction((atEpochMs - sinceEpochMs) / 60_000.0, foodType, delta)
+        val carriedOn = onBoard * left(snapshot.madeAtEpochMs, nowEpochMs, null)
+        val eaten = snapshot.carbsEaten
+        val lastAt = snapshot.lastCarbsAtEpochMs
+        val byAge = when {
+            eaten != null  -> {
+                // With no entry on file the phone's loop keeps its figure, too.
+                val entries = eaten.filter { it.atEpochMs <= nowEpochMs && it.grams > 0.0 }.ifEmpty { return carriedOn }
+                entries.sumOf { it.grams * left(it.atEpochMs, nowEpochMs, it.foodType) }
+            }
+            lastAt != null -> {
+                val then = left(lastAt, snapshot.madeAtEpochMs, null)
+                if (then <= 1e-6) 0.0 else onBoard * left(lastAt, nowEpochMs, null) / then
+            }
+            else           -> return carriedOn
+        }
+        return min(carriedOn, byAge).coerceAtLeast(0.0)
+    }
+
+    /** What is left of an entry made on the watch, on the curve of its kind. */
+    fun of(record: CarbsRecord, nowEpochMs: Long, delta: Double): Double =
+        if (record.atEpochMs > nowEpochMs) 0.0
+        else record.grams * CarbAbsorptionModel.remainingFraction((nowEpochMs - record.atEpochMs) / 60_000.0, record.foodType, delta)
+}
 
 /**
  * Which of the carbohydrates entered on this watch are to be counted on top of the phone's figure in a snapshot,

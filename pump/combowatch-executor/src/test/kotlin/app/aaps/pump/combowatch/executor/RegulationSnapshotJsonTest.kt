@@ -26,6 +26,39 @@ class RegulationSnapshotJsonTest {
         assertNull(RegulationSnapshot.fromJson(snapshot().toJson()).lastCarbsAtEpochMs)
     }
 
+    @Test fun `what was eaten survives the trip with its kind, none is a statement, and an older phone says nothing`() {
+        val eaten = listOf(
+            RegulationSnapshot.CarbsEaten(1_797_058_560_000L, 27.0, "balanced"),
+            RegulationSnapshot.CarbsEaten(1_797_062_347_000L, 19.0, "fast"),
+            RegulationSnapshot.CarbsEaten(1_797_069_610_000L, 6.5, null)
+        )
+        assertEquals(eaten, RegulationSnapshot.fromJson(org.json.JSONObject(snapshot().copy(carbsEaten = eaten).toJson().toString())).carbsEaten)
+        assertEquals(emptyList<RegulationSnapshot.CarbsEaten>(), RegulationSnapshot.fromJson(org.json.JSONObject(snapshot().copy(carbsEaten = emptyList()).toJson().toString())).carbsEaten)
+        assertNull(RegulationSnapshot.fromJson(snapshot().toJson()).carbsEaten)
+        // A list that cannot be read is no list, and the snapshot itself is still read.
+        val garbled = snapshot().toJson().put("carbsEaten", org.json.JSONArray().put("нет"))
+        assertNull(RegulationSnapshot.fromJson(garbled).carbsEaten)
+        assertEquals(4.7, RegulationSnapshot.fromJson(garbled).cobG)
+    }
+
+    @Test fun `the kind of an entry is read from its note the way the wizard and the watch write it`() {
+        fun kind(note: String?) = RegulationSnapshot.CarbsEaten.typeFromNote(note)
+        assertEquals("fast", kind("С часов AIMI_CARB_TYPE type=fast AIMI_COB_HANDLED grams=2"))
+        assertEquals("balanced", kind("С часов: balanced AIMI_CARB_TYPE type=balanced AIMI_COB_HANDLED grams=8"))
+        assertEquals("slow", kind("AIMI_CARB_TYPE type=slow"))
+        assertEquals("balanced", kind("foodType=normal"))
+        // Entered on the watch without a dose: the bare word after «С часов».
+        assertEquals("fast", kind("С часов: fast"))
+        assertEquals("slow", kind("С часов: slow"))
+        assertEquals("balanced", kind("С часов: balanced"))
+        assertNull(kind("С часов"))
+        // Anybody else's note is not searched for bare words.
+        assertNull(kind("fast food"))
+        assertNull(kind("обед"))
+        assertNull(kind("type=странный"))
+        assertNull(kind(null))
+    }
+
     @Test fun `the watch's carbohydrates the phone has on file survive the trip, none is a statement, and an older phone says nothing`() {
         val onFile = listOf(1_796_792_841_512L, 1_796_794_733_004L)
         assertEquals(onFile, RegulationSnapshot.fromJson(org.json.JSONObject(snapshot().copy(watchCarbsOnFile = onFile).toJson().toString())).watchCarbsOnFile)
