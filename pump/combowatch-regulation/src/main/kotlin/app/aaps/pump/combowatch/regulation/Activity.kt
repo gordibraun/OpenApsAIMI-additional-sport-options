@@ -24,23 +24,14 @@ data class ActivityRecord(
 /**
  * What an activity does to glucose and to the pump, as the phone's algorithm does it (its
  * ActivityManager for the manual activity and its forecast adjustment), so that the watch on
- * its own treats a sport session the way the phone would; walks it leaves out (see [current]). The numbers are the phone's: 20 and 30 per cent,
+ * its own treats a walk the way the phone would. The numbers are the phone's: 20 and 30 per cent,
  * the hour before the start counted in full, a tail that fades linearly, and a glucose use per
  * five minutes made of an insulin equivalent and the movement itself.
  */
 object ActivityEffect {
 
-    /**
-     * The sport session that matters now: the latest not yet over with its tail, and starting within six hours.
-     *
-     * A walk is never it. Walking is part of the day, not a load (the owner, 04.11.2026), and on 12.12.2026 he
-     * asked for walks not to count at all. Three were entered on the watch that day, each holding insulin back
-     * for two hours after it; at midday, the phone away, the watch kept basal at 80-90 % with no corrections
-     * while glucose went from 101 to 169, and he gave 2.8 U with the pump's buttons to make up for it. A walk on
-     * record, from the watch or from the phone, changes nothing the watch does; it is not drawn on the face either.
-     */
+    /** The activity that matters now: the latest not yet over with its tail, and starting within six hours. */
     fun current(activities: List<ActivityRecord>, nowEpochMs: Long): ActivityRecord? = activities
-        .filter { it.mode == "SPORT" }
         .filter { it.startEpochMs <= nowEpochMs + 6 * 60 * 60_000L && it.tailEndEpochMs >= nowEpochMs - 5 * 60_000L }
         .maxByOrNull { it.startEpochMs }
 

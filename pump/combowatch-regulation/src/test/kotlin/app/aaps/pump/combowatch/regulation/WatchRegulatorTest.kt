@@ -353,26 +353,21 @@ class WatchRegulatorTest {
         assertThat(fixture.decide().holdText).contains("меньше 15 мин")
     }
 
-    @Test fun `sport entered on the watch keeps basal at seventy per cent from an hour before, a walk changes nothing`() {
+    @Test fun `a walk entered on the watch keeps basal at eighty per cent, sport at seventy, from an hour before`() {
         val fixture = Fixture().glucose(140.0, per5 = 0.0)
-        // Steady at 140 with nothing entered, the watch now adds basal; sport takes precedence over that.
-        val nothing = fixture.decide()
-        assertThat(nothing.rule).isEqualTo(Rule.CORRECTION)
-        // 12.12.2026: walks are not to count at all - entered, they leave the decision as it was.
+        // Steady at 140 with nothing entered, the watch now adds basal; an activity takes precedence over that.
+        assertThat(fixture.decide().rule).isEqualTo(Rule.CORRECTION)
         fixture.activities = listOf(ActivityRecord(fixture.now + 20 * 60_000L, 30, "WALK"))
         val walk = fixture.decide()
-        assertThat(walk.rule).isEqualTo(Rule.CORRECTION)
-        assertThat(walk.action).isEqualTo(nothing.action)
-        assertThat(walk.explanation).doesNotContain("прогулк")
-        fixture.activities = listOf(ActivityRecord(fixture.now + 20 * 60_000L, 30, "SPORT"))
-        val sport = fixture.decide()
-        assertThat(sport.rule).isEqualTo(Rule.ACTIVITY)
-        assertThat(sport.action).isEqualTo(Action.SetTbr(70, 30))
-        assertThat(sport.explanation).contains("спорт")
-        // Half an hour of sport is followed by a six-hour tail in which the watch adds no insulin; after it the correction is back in charge.
-        fixture.activities = listOf(ActivityRecord(fixture.now - 150 * 60_000L, 30, "SPORT"))
+        assertThat(walk.rule).isEqualTo(Rule.ACTIVITY)
+        assertThat(walk.action).isEqualTo(Action.SetTbr(80, 30))
+        assertThat(walk.explanation).contains("прогулка")
+        fixture.activities = listOf(ActivityRecord(fixture.now, 50, "SPORT"))
+        assertThat(fixture.decide().action).isEqualTo(Action.SetTbr(70, 30))
+        // A half-hour walk is followed by a two-hour tail in which the watch adds no insulin; after it the correction is back in charge.
+        fixture.activities = listOf(ActivityRecord(fixture.now - 150 * 60_000L, 30, "WALK"))
         assertThat(fixture.decide().rule).isNotEqualTo(Rule.CORRECTION)
-        fixture.activities = listOf(ActivityRecord(fixture.now - 400 * 60_000L, 30, "SPORT"))
+        fixture.activities = listOf(ActivityRecord(fixture.now - 200 * 60_000L, 30, "WALK"))
         assertThat(fixture.decide().rule).isEqualTo(Rule.CORRECTION)
     }
 
@@ -405,33 +400,18 @@ class WatchRegulatorTest {
         assertThat(small.tenthsIU).isEqualTo(0)
     }
 
-    @Test fun `the dose for a meal adds insulin only for carbohydrates an earlier calculation on the watch counted`() {
-        // 12.12.2026 13:00: +2.1 U for «15 g on board» - the phone's figure of 12:36 taken on as a meal just eaten,
-        // mostly 19 g eaten at 10:59 to stop a fall during a walk. Fixture: 10 g/U, 50 mg/dL/U, target 117.
+    @Test fun `worked out again after the meal was written down, its own record is not carbohydrates on board as well`() {
+        // 12.12.2026: a dose held back for a bolus on the pump it had not counted is worked out again - by then the
+        // meal's carbohydrates are on the watch's record, and counted there they would be dosed twice.
         val fixture = Fixture().glucose(117.0, per5 = 0.0)
-        fixture.snapshot = fixture.snapshot(ageMinutes = 24.0, cob = 17.0)
-        fixture.carbs = listOf(CarbsRecord(fixture.minutesAgo(164.0), 8), CarbsRecord(fixture.minutesAgo(121.0), 19, foodType = "fast"))
-        val advice = WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 6, maxTenthsIU = 70)
-        assertThat(advice.cobG).isEqualTo(0.0)
-        assertThat(advice.cobU).isEqualTo(0.0)
-        assertThat(advice.tenthsIU).isEqualTo(6)
-        assertThat(advice.lines.none { it.contains("в работе") }).isTrue()
-
-        // A meal worked out on the watch twenty minutes ago is still largely on board: a second helping is not starved
-        // by that meal's bolus.
-        val meal = CarbsRecord(fixture.minutesAgo(20.0), 30, foodType = "balanced", counted = true)
-        fixture.carbs = fixture.carbs + meal
-        val second = WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 6, maxTenthsIU = 70)
-        assertThat(second.cobG).isGreaterThan(20.0)
-        assertThat(second.cobG).isAtMost(30.0)
-        assertThat(second.cobU).isWithin(1e-9).of(second.cobG / 10.0)
-        assertThat(second.lines.any { it.contains("в работе") }).isTrue()
-        // Fast food of the same size and age is mostly gone already.
-        fixture.carbs = listOf(meal.copy(foodType = "fast"))
-        assertThat(WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 6, maxTenthsIU = 70).cobG).isLessThan(second.cobG)
-        // Worked out again after it was written down, the meal's own record is not counted on board as well.
+        val before = WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 30, maxTenthsIU = 70)
+        val meal = CarbsRecord(fixture.now, 30)
         fixture.carbs = listOf(meal)
-        assertThat(WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 30, maxTenthsIU = 70, leaveOutCarbsAtEpochMs = meal.atEpochMs).cobG).isEqualTo(0.0)
+        assertThat(WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 30, maxTenthsIU = 70).cobG).isGreaterThan(25.0)
+        val again = WatchRegulator().adviseBolus(fixture.inputs(), carbsG = 30, maxTenthsIU = 70, leaveOutCarbsAtEpochMs = meal.atEpochMs)
+        assertThat(again.cobG).isEqualTo(before.cobG)
+        assertThat(again.tenthsIU).isEqualTo(before.tenthsIU)
+        assertThat(again.tenthsIU).isEqualTo(30)
     }
 
     @Test fun `without the phone's snapshot there is no meal advice, without a fresh reading there is no correction`() {

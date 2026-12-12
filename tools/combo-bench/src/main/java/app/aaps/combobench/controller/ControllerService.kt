@@ -259,12 +259,9 @@ class ControllerCarbsReceiver : BroadcastReceiver() {
 }
 
 /**
- * A sport session entered on this watch - the AAPS watch app's activity screen, in the
+ * A walk or a sport session entered on this watch - the AAPS watch app's activity screen, in the
  * mode where the pump is driven through the watch. The watch keeps it and tells the phone when it
  * can; see [ControllerHost.keepActivity]. The same choices the phone offers, nothing else.
- *
- * A walk from an older screen is answered as heard but not kept (12.12.2026): left unanswered, the screen
- * would hand it to the phone, which would hold insulin back for it there.
  */
 class ControllerActivityReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

@@ -133,27 +133,13 @@ internal class AutonomyStore(private val files: JsonFiles, private val nowEpochM
     @Synchronized fun carbs(): List<CarbsRecord> = runCatching {
         if (!files.exists(CARBS_FILE)) emptyList()
         else files.read(CARBS_FILE).getJSONArray("carbs").let { array ->
-            List(array.length()) {
-                array.getJSONObject(it).let { item ->
-                    CarbsRecord(
-                        item.getLong("at"), item.getInt("grams"),
-                        foodType = item.optString("type").takeIf { type -> type.isNotEmpty() }, counted = item.optBoolean("counted")
-                    )
-                }
-            }
+            List(array.length()) { array.getJSONObject(it).let { item -> CarbsRecord(item.getLong("at"), item.getInt("grams")) } }
         }
     }.getOrDefault(emptyList())
 
     @Synchronized fun addCarbs(record: CarbsRecord) {
         val kept = (carbs() + record).filter { it.atEpochMs >= nowEpochMs() - KEEP_DELIVERY_MS }.sortedBy { it.atEpochMs }
-        files.write(CARBS_FILE, JSONObject().put("carbs", JSONArray().apply {
-            kept.forEach { carbs ->
-                put(JSONObject().put("at", carbs.atEpochMs).put("grams", carbs.grams).apply {
-                    carbs.foodType?.let { put("type", it) }
-                    if (carbs.counted) put("counted", true)
-                })
-            }
-        }))
+        files.write(CARBS_FILE, JSONObject().put("carbs", JSONArray().apply { kept.forEach { put(JSONObject().put("at", it.atEpochMs).put("grams", it.grams)) } }))
     }
 
     /** Microboluses the watch gave itself, for its hourly cap; the pump's own receipt of each is in [delivery]. */

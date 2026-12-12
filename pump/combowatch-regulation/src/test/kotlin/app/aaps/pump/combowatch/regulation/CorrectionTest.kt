@@ -156,21 +156,35 @@ class CorrectionTest {
 
     private fun Fixture.walkInItsTail() = listOf(ActivityRecord(minutesAgo(45.0), 30, "WALK"))
 
-    @Test fun `a walk counts for nothing - in its tail, high and rising or high and steady, the watch decides as without it`() {
-        // 12.12.2026, the owner: walks are not to count at all. At midday a walk's tail held basal at 80-90 % with no
-        // corrections while glucose went from 101 to 169.
-        for ((bg, per5) in listOf(170.0 to 8.0, 184.0 to 14.0, 230.0 to 0.0, 140.0 to 0.0)) {
-            val f = afterLunchWalk(bg, per5)
-            val withWalk = WatchRegulator().decide(f.inputs(activities = f.walkInItsTail()))
-            val withoutWalk = WatchRegulator().decide(f.inputs(activities = emptyList()))
-            assertThat(withWalk.rule).isNotEqualTo(WatchRegulator.Rule.ACTIVITY)
-            assertThat(withWalk.rule).isEqualTo(withoutWalk.rule)
-            assertThat(withWalk.wantedPercent).isEqualTo(withoutWalk.wantedPercent)
-            assertThat(withWalk.smbTenthsIU).isEqualTo(withoutWalk.smbTenthsIU)
-            assertThat(withWalk.forecastMinMgdl).isEqualTo(withoutWalk.forecastMinMgdl)
-            assertThat(withWalk.explanation).isEqualTo(withoutWalk.explanation)
-            assertThat(withWalk.explanation).doesNotContain("прогулк")
-        }
+    @Test fun `a walk's tail holds basal at 80 per cent at 170 and rising, as before`() {
+        val f = afterLunchWalk(170.0, 8.0)
+        val d = WatchRegulator().decide(f.inputs(activities = f.walkInItsTail()))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.ACTIVITY)
+        assertThat(d.wantedPercent).isAtMost(90)
+        assertThat(d.smbTenthsIU).isEqualTo(0)
+        assertThat(d.explanation).doesNotContain("прогулка не в счёт")
+    }
+
+    @Test fun `at 184 and rising by 14 the walk no longer counts - the watch corrects as without it`() {
+        // 28.11.2026 12:34: «сахар 184, изменение +14 за 5 мин: нагрузка (прогулка 30 мин, хвост) — базал 80 %», then 249.
+        val f = afterLunchWalk(184.0, 14.0)
+        val withWalk = WatchRegulator().decide(f.inputs(activities = f.walkInItsTail()))
+        val withoutWalk = WatchRegulator().decide(f.inputs(activities = emptyList()))
+        assertThat(withWalk.rule).isEqualTo(WatchRegulator.Rule.CORRECTION)
+        assertThat(withWalk.rule).isEqualTo(withoutWalk.rule)
+        assertThat(withWalk.wantedPercent).isEqualTo(withoutWalk.wantedPercent)
+        assertThat(withWalk.smbTenthsIU).isEqualTo(withoutWalk.smbTenthsIU)
+        assertThat(withWalk.forecastMinMgdl).isEqualTo(withoutWalk.forecastMinMgdl)
+        assertThat(withWalk.smbTenthsIU).isGreaterThan(0)
+        assertThat(withWalk.explanation).contains("прогулка не в счёт: сахар от 180 и растёт")
+        assertThat(withoutWalk.explanation).doesNotContain("прогулка")
+    }
+
+    @Test fun `high but no longer rising, the walk counts again`() {
+        val f = afterLunchWalk(230.0, 0.0)
+        val d = WatchRegulator().decide(f.inputs(activities = f.walkInItsTail()))
+        assertThat(d.rule).isEqualTo(WatchRegulator.Rule.ACTIVITY)
+        assertThat(d.smbTenthsIU).isEqualTo(0)
     }
 
     @Test fun `a sport session is never set aside`() {
@@ -196,16 +210,11 @@ class CorrectionTest {
         assertThat(d.wantedPercent).isAtMost(100)
     }
 
-    @Test fun `sport under way holds basal back and adds nothing, a walk under way changes nothing`() {
+    @Test fun `a walk under way holds basal back and adds nothing`() {
         val f = meal()
-        val sport = WatchRegulator().decide(f.inputs(activities = listOf(ActivityRecord(f.minutesAgo(10.0), 30, "SPORT"))))
-        assertThat(sport.smbTenthsIU).isEqualTo(0)
-        assertThat(sport.wantedPercent).isAtMost(70)
-        val walk = WatchRegulator().decide(f.inputs(activities = listOf(ActivityRecord(f.minutesAgo(10.0), 30, "WALK"))))
-        val nothing = WatchRegulator().decide(f.inputs())
-        assertThat(walk.smbTenthsIU).isEqualTo(nothing.smbTenthsIU)
-        assertThat(walk.wantedPercent).isEqualTo(nothing.wantedPercent)
-        assertThat(walk.smbTenthsIU).isGreaterThan(0)
+        val d = WatchRegulator().decide(f.inputs(activities = listOf(ActivityRecord(f.minutesAgo(10.0), 30, "WALK"))))
+        assertThat(d.smbTenthsIU).isEqualTo(0)
+        assertThat(d.wantedPercent).isAtMost(80)
     }
 
     @Test fun `insulin on board up to the cap leaves nothing to add`() {

@@ -54,17 +54,4 @@ class OwnCarbsTest {
         val filed = snapshot.copy(watchCarbsOnFile = listOf(afterTheRun.atEpochMs))
         assertThat(OwnCarbs.missingFrom(filed, listOf(afterTheRun, twin))).containsExactly(twin)
     }
-
-    @Test fun `only carbohydrates a calculation on the watch counted stay on board for the next one, each by its own food`() {
-        val now = fixture.now
-        val dosed = CarbsRecord(fixture.minutesAgo(30.0), 30, foodType = "balanced", counted = true)
-        val forALow = CarbsRecord(fixture.minutesAgo(20.0), 19, foodType = "fast")
-        val older = CarbsRecord(fixture.minutesAgo(10.0), 40)
-        val onBoard = OwnCarbs.stillCounted(listOf(dosed, forALow, older), now)
-        assertThat(onBoard).isWithin(1e-9).of(30 * app.aaps.plugins.aps.openAPSAIMI.pkpd.CarbAbsorptionModel.remainingFraction(30.0, "balanced", 0.0))
-        assertThat(onBoard).isGreaterThan(15.0)
-        assertThat(OwnCarbs.stillCounted(listOf(dosed.copy(foodType = "fast")), now)).isLessThan(onBoard)
-        assertThat(OwnCarbs.stillCounted(listOf(dosed), now, leaveOutAtEpochMs = dosed.atEpochMs)).isEqualTo(0.0)
-        assertThat(OwnCarbs.stillCounted(listOf(dosed.copy(atEpochMs = now + 60_000L)), now)).isEqualTo(0.0)
-    }
 }
