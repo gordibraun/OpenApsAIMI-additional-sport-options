@@ -67,6 +67,7 @@ class ComboWatchPluginTest : TestBaseWithProfile() {
         doReturn("bolus of another pump").whenever(rh).gs(eq(R.string.combowatch_bolus_of_other_pump), anyDouble(), anyString(), anyString())
         plugin = ComboWatchPlugin(
             context, aapsLogger, rh, preferences, commandQueue, link, pumpSync, constraintsChecker, uiInteraction, pumpEnactResultProvider, snapshots, persistenceLayer,
+            org.mockito.kotlin.mock<WatchOffAlarm>(),
             { org.mockito.kotlin.mock<app.aaps.core.interfaces.iob.IobCobCalculator>() }
         )
     }

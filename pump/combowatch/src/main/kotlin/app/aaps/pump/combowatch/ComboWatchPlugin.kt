@@ -49,6 +49,7 @@ import app.aaps.pump.combowatch.protocol.PumpAlerts
 import app.aaps.pump.combowatch.protocol.PumpEvent
 import app.aaps.pump.combowatch.protocol.PumpSnapshot
 import app.aaps.pump.combowatch.protocol.TbrKind
+import app.aaps.pump.combowatch.protocol.WatchOffAtNight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,6 +95,7 @@ class ComboWatchPlugin @Inject constructor(
     private val pumpEnactResultProvider: Provider<PumpEnactResult>,
     private val snapshots: RegulationSnapshotBuilder,
     private val persistenceLayer: PersistenceLayer,
+    private val watchOffAlarm: WatchOffAlarm,
     private val iobCobCalculator: dagger.Lazy<app.aaps.core.interfaces.iob.IobCobCalculator>
 ) : PumpPluginBase(
     pluginDescription = PluginDescription()
@@ -218,6 +220,7 @@ class ComboWatchPlugin @Inject constructor(
     override fun onStart() {
         super.onStart()
         scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        watchOffAlarm.restoreVolumeIfLeft()
         link.eventHandler = ::handlePumpEvent
         link.keepListenerAlive()
         // Renewed well inside the lease's life so that a lost message changes nothing, while a
@@ -238,6 +241,8 @@ class ComboWatchPlugin @Inject constructor(
                     .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: wear link guard failed: ${it.javaClass.simpleName}: ${it.message}") }
                 runCatching { guardPumpSupplies() }
                     .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: pump supplies guard failed: ${it.javaClass.simpleName}: ${it.message}") }
+                runCatching { guardWatchOff() }
+                    .onFailure { aapsLogger.warn(LTag.PUMP, "combowatch: watch-off guard failed: ${it.javaClass.simpleName}: ${it.message}") }
                 delay(LEASE_RENEW_INTERVAL_MS)
             }
         }
@@ -462,7 +467,77 @@ class ComboWatchPlugin @Inject constructor(
         return notice.full
     }
 
+    // ---- the watch switched off at night ------------------------------------------------------
+
+    /**
+     * The watch fell silent with almost no charge left: it has switched its programs off (13.12.2026, at 10 per
+     * cent, for a whole night), and nothing reads the sensor or minds the pump. At night the owner is woken; see
+     * [WatchOffAtNight] for the rule and [WatchOffAlarm] for the sound. What the watch last said of itself is
+     * written down, so that a restart of this app in the middle of the night forgets nothing.
+     */
+    @Synchronized
+    private fun guardWatchOff() {
+        val now = System.currentTimeMillis()
+        val before = watchOffSeen()
+        val heardAt = link.lastContactEpochMs
+        val seen = if (heardAt > 0L) WatchOffAtNight.seen(before, heardAt, link.lastHeartbeat?.watchBatteryPercent) else before
+        val told = watchOffTold()
+        val step = WatchOffAtNight.step(now, java.util.TimeZone.getDefault(), seen, told)
+        if (step.back) {
+            watchOffAlarm.stop("the watch is heard again")
+            uiInteraction.dismissNotification(WATCH_OFF_NOTICE)
+            link.note("часы снова на связи")
+            aapsLogger.info(LTag.PUMP, "combowatch: watch off at night: the watch is heard again")
+        }
+        step.alarm?.let { tellWatchOff(it) }
+        val edit = pumpAlertPrefs.edit()
+        if (seen != null && seen != before) edit.putString(WATCH_OFF_SEEN, seen.toJson().toString())
+        if (step.told != told) edit.putString(WATCH_OFF_TOLD, step.told.toJson().toString())
+        edit.apply()
+    }
+
+    private fun watchOffSeen(): WatchOffAtNight.Seen? =
+        runCatching { pumpAlertPrefs.getString(WATCH_OFF_SEEN, null)?.let { WatchOffAtNight.Seen.fromJson(JSONObject(it)) } }.getOrNull()
+
+    private fun watchOffTold(): WatchOffAtNight.Told =
+        runCatching { WatchOffAtNight.Told.fromJson(JSONObject(pumpAlertPrefs.getString(WATCH_OFF_TOLD, null) ?: "{}")) }.getOrDefault(WatchOffAtNight.Told())
+
+    private fun tellWatchOff(notice: PumpAlerts.Notice, rehearsal: Boolean = false, ringMs: Long = WatchOffAlarm.RING_MS) {
+        val text = if (rehearsal) "ПРОВЕРКА. ${notice.full}" else notice.full
+        link.note(text)
+        aapsLogger.warn(LTag.PUMP, "combowatch: watch off at night: $text")
+        scope.launch {
+            // The list does nothing with a notice whose id it already holds: the place is cleared first.
+            uiInteraction.dismissNotification(WATCH_OFF_NOTICE)
+            delay(NOTICE_REPLACE_PAUSE_MS)
+            // Without the list's own sound - that one goes through the media volume. The alarm is [WatchOffAlarm]'s.
+            uiInteraction.addNotification(WATCH_OFF_NOTICE, text, Notification.URGENT)
+            watchOffAlarm.start(WATCH_OFF_NOTICE, ringMs)
+        }
+    }
+
+    /**
+     * From adb (debug builds): `STATE` says what the rule knows and would do now; `CLEAR` stops the sound and takes
+     * the notice away; anything else shows the alarm the way the real one is, marked «ПРОВЕРКА», sounding for
+     * [seconds]. Nothing is remembered.
+     */
+    fun rehearseWatchOff(what: String, seconds: Int): String {
+        val now = System.currentTimeMillis()
+        val seen = watchOffSeen()
+        return when (what) {
+            "STATE" -> "seen=$seen told=${watchOffTold()} silentMin=${seen?.let { (now - it.heardAtEpochMs) / 60_000L }} " +
+                "night=${WatchOffAtNight.isNight(now, java.util.TimeZone.getDefault())} switchedOff=${WatchOffAtNight.switchedOff(now, seen)} sounding=${watchOffAlarm.sounding}"
+            "CLEAR" -> {
+                watchOffAlarm.stop("cleared from adb")
+                uiInteraction.dismissNotification(WATCH_OFF_NOTICE)
+                "cleared"
+            }
+            else    -> WatchOffAtNight.notice(seen?.percent ?: 11, 12).also { tellWatchOff(it, rehearsal = true, ringMs = seconds.coerceIn(2, 120) * 1000L) }.full
+        }
+    }
+
     override fun onStop() {
+        watchOffAlarm.stop("the driver was stopped")
         leaseJob = null
         link.eventHandler = null
         // Tell a watch that is in contact to stand down now rather than at lease expiry. If the
@@ -1284,6 +1359,9 @@ class ComboWatchPlugin @Inject constructor(
         private const val PUMP_ALERT_TOLD = "told"
         private const val PUMP_BATTERY_NOTICE = 9751
         private const val PUMP_RESERVOIR_NOTICE = 9752
+        private const val WATCH_OFF_NOTICE = 9753
+        private const val WATCH_OFF_SEEN = "watchOffSeen"
+        private const val WATCH_OFF_TOLD = "watchOffTold"
 
         /** A reminder stays on the list until the next one is due. */
         private const val SUPPLY_NOTICE_VALID_MINUTES = 6 * 60

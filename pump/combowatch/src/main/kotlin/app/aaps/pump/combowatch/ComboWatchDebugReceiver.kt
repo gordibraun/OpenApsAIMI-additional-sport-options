@@ -53,6 +53,9 @@ import javax.inject.Inject
  * And `--es cmd PUMP_ALERT --es what BATTERY_LOW|BATTERY_EMPTY|RESERVOIR|E2|W4|CLEAR` shows what the owner is told about
  * the pump's battery, cartridge or an alert screen, marked «ПРОВЕРКА»; an error (E..) sounds the alarm until CLEAR.
  *
+ * And `--es cmd WATCH_OFF [--es what STATE|CLEAR] [--ei seconds 8]` is the night alarm for a watch that switched off:
+ * STATE says what the rule knows, CLEAR stops it, without `what` it sounds for `seconds`, marked «ПРОВЕРКА».
+ *
  * And `--es cmd TRIAL_NOTE [--es text '...']` puts a test line through the path of the rules on trial (main
  * screen list, lease, watch journal and notice); it changes no dose and counts as neither rule acting.
  *
@@ -102,6 +105,15 @@ class ComboWatchDebugReceiver : DaggerBroadcastReceiver() {
             // What the owner is told about the pump - battery low or empty, cartridge low, an error or warning screen -
             // shown the way the real notice is and marked «ПРОВЕРКА». Nothing is remembered; the pump is not touched.
             val answer = JSONObject().put("tag", tag).put("cmd", cmd).put("shown", plugin.rehearsePumpAlert(intent.getStringExtra("what") ?: "BATTERY_LOW"))
+            runCatching { out.writeText(answer.toString()) }
+            aapsLogger.info(LTag.PUMP, "combowatch debug: $answer")
+            return
+        }
+        if (cmd == "WATCH_OFF") {
+            // The night alarm for a watch that switched off: STATE says what the rule knows and would do now, CLEAR stops
+            // the sound and takes the notice away, anything else sounds it for `seconds`, marked «ПРОВЕРКА».
+            val answer = JSONObject().put("tag", tag).put("cmd", cmd)
+                .put("said", plugin.rehearseWatchOff(intent.getStringExtra("what") ?: "ALARM", intent.getIntExtra("seconds", 8)))
             runCatching { out.writeText(answer.toString()) }
             aapsLogger.info(LTag.PUMP, "combowatch debug: $answer")
             return
